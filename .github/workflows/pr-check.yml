@@ -314,7 +314,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          COMMENT_BODY=$(cat << 'EOF'
+          cat << 'EOF' > comment-body.md
           ### TodoSphere Images Built Successfully!
 
           Docker images have been built and pushed to GHCR.
@@ -325,12 +325,12 @@ jobs:
 
           *Pushed at: ${{ github.run_started_at }}*
           EOF
-          )
 
-          # Try to update existing comment first, else create new one
-          if ! gh pr comment ${{ github.event.pull_request.number }} --edit-last || true; then
-            gh pr comment ${{ github.event.pull_request.number }} --body "$COMMENT_BODY"
-          fi
+          # Update last comment (or create new one if none exists)
+          gh pr comment ${{ github.event.pull_request.number }} \
+            --edit-last \
+            --create-if-none \
+            --body-file comment-body.md
 
   notify:
     name: Notify Status
