@@ -103,60 +103,27 @@ seed:  ## Seed the dev database with demo data
 # Testing, Code Quality & Security Scanning
 # ──────────────────────────────────────────
 .PHONY: check
-check:  ## Run all code quality checks (lint, format, typecheck, security) for backend and frontend
-	@powershell -Command "$$failed = $$false; \
-	New-Item -ItemType Directory -Force -Path reports -ErrorAction SilentlyContinue | Out-Null; \
-	Write-Host '=== [1/11] Running Ruff Linter (Backend) ===' -ForegroundColor Cyan; cd backend; uv run ruff check src/ tests/; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Ruff check failed!' -ForegroundColor Red } else { Write-Host 'Backend Ruff check passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [2/11] Running Ruff Format Check (Backend) ===' -ForegroundColor Cyan; cd backend; uv run ruff format --check src/ tests/ scripts/; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Ruff format check failed!' -ForegroundColor Red } else { Write-Host 'Backend Ruff format check passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [3/11] Running MyPy Typecheck (Backend) ===' -ForegroundColor Cyan; cd backend; uv run mypy -p src; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend MyPy typecheck failed!' -ForegroundColor Red } else { Write-Host 'Backend MyPy typecheck passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [4/11] Running Bandit Security Scan (Backend) ===' -ForegroundColor Cyan; cd backend; uv run bandit -c pyproject.toml -r src/; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Bandit scan failed!' -ForegroundColor Red } else { Write-Host 'Backend Bandit scan passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [5/11] Running Pip-Audit (Backend) ===' -ForegroundColor Cyan; cd backend; uv run pip-audit; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Pip-Audit failed!' -ForegroundColor Red } else { Write-Host 'Backend Pip-Audit passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [6/11] Running Prettier Format Check (Frontend) ===' -ForegroundColor Cyan; cd frontend; npm run format:check; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend Prettier format check failed!' -ForegroundColor Red } else { Write-Host 'Frontend Prettier format check passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [7/11] Running ESLint (Frontend) ===' -ForegroundColor Cyan; cd frontend; npm run lint; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend ESLint failed!' -ForegroundColor Red } else { Write-Host 'Frontend ESLint passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [8/11] Running TypeScript Compiler (Frontend) ===' -ForegroundColor Cyan; cd frontend; npx tsc -b; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend TypeScript compilation failed!' -ForegroundColor Red } else { Write-Host 'Frontend TypeScript compilation passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [9/11] Running NPM Audit (Frontend) ===' -ForegroundColor Cyan; cd frontend; npm audit; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend NPM Audit failed!' -ForegroundColor Red } else { Write-Host 'Frontend NPM Audit passed.' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [10/11] Running React Doctor (Frontend) ===' -ForegroundColor Cyan; cd frontend; npx react-doctor@latest --yes --verbose > ../reports/react-doctor-report.txt 2>&1; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'React Doctor found issues or failed! Check reports/react-doctor-report.txt' -ForegroundColor Red } else { Write-Host 'React Doctor completed. Report written to reports/react-doctor-report.txt' -ForegroundColor Green }; cd ..; \
-	Write-Host '=== [11/11] Running Lighthouse Audit ===' -ForegroundColor Cyan; cd frontend; npx lighthouse http://localhost:8080/login --only-categories=performance,accessibility,best-practices,seo --output=html --output-path=../reports/lighthouse-report.html > $$null 2>&1; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Lighthouse audit failed! (Is the application running at http://localhost:8080?)' -ForegroundColor Red } else { Write-Host 'Lighthouse audit completed. Report written to reports/lighthouse-report.html' -ForegroundColor Green }; cd ..; \
-	if ($$failed) { Write-Host '=== Quality Checks FAILED ===' -ForegroundColor Red; exit 1 } else { Write-Host '=== Quality Checks PASSED ===' -ForegroundColor Green }"
+check: ## Check code quality and dependency advisories
+	cd backend && uv run --locked ruff check .
+	cd backend && uv run --locked ruff format --check .
+	cd backend && uv run --locked mypy src
+	cd backend && uv run --locked bandit -c pyproject.toml -r src
+	cd backend && uv run --locked pip-audit
+	cd frontend && npm run lint
+	cd frontend && npm run format:check
+	cd frontend && npm run build
+	cd frontend && npm audit --audit-level=high
 
 .PHONY: check-fix
-check-fix:  ## Run auto-fixes (ruff lint/format, prettier, eslint fix)
-	@powershell -Command "$$failed = $$false; \
-	Write-Host '=== Auto-fixing Backend Code ===' -ForegroundColor Cyan; cd backend; uv run ruff check --fix src/ tests/; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Ruff check --fix failed!' -ForegroundColor Red }; uv run ruff format src/ tests/ scripts/; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend Ruff format failed!' -ForegroundColor Red }; cd ..; \
-	Write-Host '=== Auto-fixing Frontend Code ===' -ForegroundColor Cyan; cd frontend; npm run format; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend format failed!' -ForegroundColor Red }; npx eslint . --fix; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend ESLint --fix failed!' -ForegroundColor Red }; cd ..; \
-	if ($$failed) { Write-Host '=== Auto-Fix FAILED ===' -ForegroundColor Red; exit 1 } else { Write-Host '=== Auto-Fix COMPLETED ===' -ForegroundColor Green }"
+check-fix: ## Format backend and frontend files
+	cd backend && uv run --locked ruff check --fix .
+	cd backend && uv run --locked ruff format .
+	cd frontend && npm run format
 
 .PHONY: test
-test:  ## Run all tests (backend, frontend unit, and Playwright E2E) and gather reports in reports/
-	@powershell -Command "$$failed = $$false; \
-	Write-Host '=== Preparing reports/ directory ===' -ForegroundColor Cyan; \
-	Remove-Item -Path reports -Recurse -Force -ErrorAction SilentlyContinue; \
-	New-Item -ItemType Directory -Force -Path reports | Out-Null; \
-	\
-	Write-Host '=== Detecting Database Password ===' -ForegroundColor Cyan; \
-	$$db_pwd = 'postgrespassword'; \
-	if ($$env:DB_PASSWORD) { \
-		$$db_pwd = $$env:DB_PASSWORD; \
-		Write-Host 'Using DB_PASSWORD from environment override.' -ForegroundColor Gray; \
-	} elseif (docker ps --filter name=todosphere-prod-db --filter status=running --quiet) { \
-		$$db_pwd = 'changeme_in_prod'; \
-		Write-Host 'Detected running prod container todosphere-prod-db, using password: changeme_in_prod' -ForegroundColor Gray; \
-	} else { \
-		Write-Host 'Using default development password: postgrespassword' -ForegroundColor Gray; \
-	}; \
-	\
-	Write-Host '=== Running pytest (Backend Unit + Integration) ===' -ForegroundColor Cyan; \
-	$$env:DATABASE_URL=\"postgresql+asyncpg://postgres:$$db_pwd@127.0.0.1:5432/todosphere\"; \
-	$$env:REDIS_URL='redis://127.0.0.1:6379/0'; \
-	cd backend; uv run python -B -m pytest tests/ -v --tb=short --cov=src --cov-report=html:../reports/backend-coverage --junitxml=../reports/backend-report.xml; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Backend pytest suite failed!' -ForegroundColor Red } else { Write-Host 'Backend pytest suite passed.' -ForegroundColor Green }; cd ..; \
-	\
-	Write-Host '=== Running Vitest Unit Tests (Frontend) ===' -ForegroundColor Cyan; \
-	cd frontend; npx vitest run --coverage --reporter=default --reporter=junit --outputFile=../reports/frontend-report.xml; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend Vitest suite failed!' -ForegroundColor Red } else { Write-Host 'Frontend Vitest suite passed.' -ForegroundColor Green }; cd ..; \
-	\
-	Write-Host '=== Running Playwright E2E Tests ===' -ForegroundColor Cyan; \
-	cd frontend; npx playwright install chromium; $$env:PLAYWRIGHT_HTML_REPORT='../reports/playwright-report'; npx playwright test --reporter=html; if ($$LASTEXITCODE -ne 0) { $$failed = $$true; Write-Host 'Frontend Playwright E2E suite failed!' -ForegroundColor Red } else { Write-Host 'Frontend Playwright E2E suite passed.' -ForegroundColor Green }; cd ..; \
-	\
-	if ($$failed) { Write-Host '=== Test Suites FAILED ===' -ForegroundColor Red; exit 1 } else { Write-Host '=== Test Suites PASSED ===' -ForegroundColor Green }"
+test: ## Run backend and frontend tests with isolated resources
+	cd backend && uv run --locked python scripts/test_backend.py
+	cd frontend && npm run test:coverage
 
 .PHONY: test-perf
 test-perf:  ## Run Locust performance tests (customizable: make test-perf users=100 rate=10 time=60s)
@@ -273,15 +240,8 @@ kind-status:  ## Show KinD cluster info and pod status
 	kubectl get pods -n todosphere
 
 .PHONY: k8s-apply
-k8s-apply:  ## Apply all Kubernetes manifests in dependency order (excludes secrets.yml)
-	kubectl apply -f k8s/namespace.yml
-	kubectl apply -f k8s/configmap.yml
-	kubectl apply -f k8s/postgres/
-	kubectl apply -f k8s/redis/
-	kubectl apply -f k8s/localstack/
-	kubectl apply -f k8s/backend/
-	kubectl apply -f k8s/frontend/
-	kubectl apply -f k8s/ingress/ingress.yml
+k8s-apply: ## Bootstrap infrastructure in the explicitly selected KinD context
+	bash scripts/bootstrap-kind.sh kind-$(KIND_CLUSTER)
 
 .PHONY: k8s-delete
 k8s-delete:  ## Remove all application resources from KinD (keeps the cluster itself)

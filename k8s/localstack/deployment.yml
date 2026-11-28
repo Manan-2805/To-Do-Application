@@ -44,7 +44,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             exec:
-              command: ["awslocal", "s3", "ls"]
+              command: ["awslocal", "s3api", "head-bucket", "--bucket", "todosphere-attachments"]
             initialDelaySeconds: 20
             periodSeconds: 10
             timeoutSeconds: 5

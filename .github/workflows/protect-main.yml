@@ -19,11 +19,12 @@ jobs:
 
     steps:
       - name: Validate source branch
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
         run: |
-          if [[ "${{ github.head_ref }}" != "development" ]]; then
-            echo "Error: PRs to main are only allowed from the development branch."
-            echo "Source branch: ${{ github.head_ref }}"
+          if [[ "$HEAD_REF" != development || "$HEAD_REPO" != "$BASE_REPO" ]]; then
+            echo "Main accepts release PRs from this repository's development branch."
             exit 1
           fi
-
-          echo "Source branch is development. Validation passed."

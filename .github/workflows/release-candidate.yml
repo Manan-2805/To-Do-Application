@@ -1,0 +1,87 @@
+name: Verified Release Images
+on:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - working-directory: backend
+        run: |
+          uv sync --locked --python 3.12
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked mypy src
+          uv run --locked bandit -c pyproject.toml -r src
+          uv run --locked pip-audit
+          uv run --locked python scripts/test_backend.py
+      - working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run format:check
+          npm run test:coverage
+          npm run build
+          npm audit --audit-level=high
+          npx --no-install playwright install --with-deps chromium
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+      - name: Build and publish immutable candidate artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for component in backend frontend; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}/$component"
+            docker buildx build --push --platform linux/amd64 --provenance=false               --metadata-file "$RUNNER_TEMP/$component.json"               --tag "$image:candidate-$SOURCE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$component"
+            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/$component.json")
+            echo "${component^^}_IMAGE=$image@$digest" >> "$GITHUB_ENV"
+          done
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.BACKEND_IMAGE }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.FRONTEND_IMAGE }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Verify the candidate pair
+        env:
+          CHECK_PERFORMANCE: "1"
+        run: bash scripts/check-stack.sh
+      - name: Write release record
+        run: |
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$SOURCE_SHA"             --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT"             --arg backend "$BACKEND_IMAGE" --arg frontend "$FRONTEND_IMAGE"             '{repository:$repo,source_sha:$sha,run_id:$run,run_attempt:$attempt,backend:$backend,frontend:$frontend,platform:"linux/amd64"}' > release.json
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: release.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          path: release.json
+          if-no-files-found: error

@@ -8,7 +8,6 @@ metadata:
     slot: green
     app.kubernetes.io/part-of: todosphere
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app: todosphere-backend
@@ -24,10 +23,11 @@ spec:
         app: todosphere-backend
         slot: green
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       containers:
         - name: backend
-          image: ghcr.io/manan-2805/to-do-application/backend:latest
+          image: todosphere-backend:unconfigured
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

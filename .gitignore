@@ -36,3 +36,5 @@ backend/uploads/
 Thumbs.db
 backend/tests/performance/locust-report.html
 reports/
+/lighthouse-report.json
+/locust-report_*.csv

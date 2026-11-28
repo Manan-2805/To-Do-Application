@@ -15,13 +15,13 @@ repos:
 
       - id: prettier
         name: Prettier
-        entry: npx.cmd --prefix frontend prettier --write
+        entry: npx --no-install --prefix frontend prettier --write
         language: system
         types_or: [yaml, json, javascript, ts, tsx, css, html]
 
       - id: eslint
         name: ESLint
-        entry: npx.cmd --prefix frontend eslint --config frontend/eslint.config.js --fix
+        entry: npx --no-install --prefix frontend eslint --config frontend/eslint.config.js --fix
         language: system
         types_or: [javascript, tsx, ts, jsx]
         files: ^frontend/

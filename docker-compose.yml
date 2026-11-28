@@ -1,17 +1,14 @@
 services:
   db:
-    image: postgres:16-alpine
-    container_name: todosphere-dev-db
+    image: postgres:16.16-alpine
     restart: unless-stopped
-    command: postgres -c max_connections=250 -c shared_buffers=1GB -c effective_cache_size=2GB
+    command: postgres -c max_connections=60 -c shared_buffers=128MB
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: todosphere
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -20,40 +17,54 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:7-alpine
-    container_name: todosphere-dev-redis
+    image: redis:7.4.12-alpine
     restart: unless-stopped
     command: redis-server --appendonly yes
     volumes:
       - redis_data:/data
-    ports:
-      - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.dev
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Generate JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Generate JWT_REFRESH_SECRET}
+    volumes:
+      - ./backend/src:/app/src:ro
+      - ./backend/alembic:/app/alembic:ro
+      - ./backend/alembic.ini:/app/alembic.ini:ro
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile.dev
-    container_name: todosphere-dev-backend
     restart: unless-stopped
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@db:5432/todosphere
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
       REDIS_URL: redis://redis:6379/0
-      JWT_ACCESS_SECRET: dev_jwt_access_secret_key_987654321
-      JWT_REFRESH_SECRET: dev_jwt_refresh_secret_key_123456789
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Generate JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Generate JWT_REFRESH_SECRET}
       CORS_ORIGINS: '["http://localhost:8080", "http://127.0.0.1:8080"]'
       STORAGE_PROVIDER: local
       UPLOAD_DIR: /app/uploads
-      DISABLE_RATE_LIMIT: "True"
       PYTHONPATH: /app
     volumes:
       - ./backend/src:/app/src
@@ -63,8 +74,8 @@ services:
       - ./backend/tests:/app/tests
       - uploads_data:/app/uploads
     ports:
-      - "8000:8000"
-    command: sh -c "alembic upgrade head && uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src"
+      - "127.0.0.1:${TODOSPHERE_API_PORT:-8000}:8000"
+    command: sh -c "exec uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src"
     healthcheck:
       test:
         [
@@ -82,7 +93,6 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile.dev
-    container_name: todosphere-dev-frontend
     restart: unless-stopped
     depends_on:
       backend:
@@ -95,7 +105,7 @@ services:
       - ./frontend/tsconfig.app.json:/app/tsconfig.app.json
       - ./frontend/tsconfig.node.json:/app/tsconfig.node.json
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${TODOSPHERE_WEB_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
       interval: 10s
@@ -105,8 +115,8 @@ services:
 
 volumes:
   postgres_data:
-    name: todosphere_dev_postgres_data
+    name: ${TODOSPHERE_POSTGRES_VOLUME:-todosphere_dev_postgres_data}
   redis_data:
-    name: todosphere_dev_redis_data
+    name: ${TODOSPHERE_REDIS_VOLUME:-todosphere_dev_redis_data}
   uploads_data:
-    name: todosphere_dev_uploads_data
+    name: ${TODOSPHERE_UPLOADS_VOLUME:-todosphere_dev_uploads_data}

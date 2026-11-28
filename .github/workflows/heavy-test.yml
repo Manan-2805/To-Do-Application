@@ -1,249 +1,29 @@
 name: Heavy Testing
-
 on:
-  pull_request_review:
-    types: [submitted]
   pull_request:
-    types: [labeled]
+    branches: [development, main]
+  push:
+    branches: [audit/todosphere-final]
+
+permissions:
+  contents: read
 
 concurrency:
-  group: heavy-test-pr-${{ github.event.pull_request.number }}
+  group: heavy-test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   heavy-test:
     name: Run Heavy Tests
-    if: |
-      (github.event_name == 'pull_request_review' && github.event.review.state == 'approved') ||
-      (github.event_name == 'pull_request' && github.event.label.name == 'run-heavy-tests')
-    runs-on: [self-hosted, windows, local, kind]
-    defaults:
-      run:
-        shell: bash
-    permissions:
-      contents: read
-      packages: read
-      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
-
-      - name: Extract commit SHA
-        run: |
-          echo "SHA=${{ github.event.pull_request.head.sha }}" >> $GITHUB_ENV
-
-      - name: Downcase repository owner
-        run: |
-          echo "OWNER_LC=${OWNER,,}" >> $GITHUB_ENV
-        env:
-          OWNER: "${{ github.repository_owner }}"
-
-      - name: Log in to GHCR
-        run: |
-          docker login ghcr.io -u ${{ github.actor }} -p ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Pull and Tag Images
-        run: |
-          # Pull images directly from GHCR
-          docker pull ghcr.io/${{ env.OWNER_LC }}/to-do-application/backend:pr-${{ github.event.pull_request.number }}
-          docker pull ghcr.io/${{ env.OWNER_LC }}/to-do-application/frontend:pr-${{ github.event.pull_request.number }}
-
-          # Extract digests locally
-          BACKEND_DIGEST=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' ghcr.io/${{ env.OWNER_LC }}/to-do-application/backend:pr-${{ github.event.pull_request.number }})
-          FRONTEND_DIGEST=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' ghcr.io/${{ env.OWNER_LC }}/to-do-application/frontend:pr-${{ github.event.pull_request.number }})
-
-          echo "BACKEND_DIGEST=$BACKEND_DIGEST" >> $GITHUB_ENV
-          echo "FRONTEND_DIGEST=$FRONTEND_DIGEST" >> $GITHUB_ENV
-
-          # Expose image tags globally for all docker compose steps in the runner environment
-          echo "BACKEND_IMAGE=ghcr.io/${{ env.OWNER_LC }}/to-do-application/backend:pr-${{ github.event.pull_request.number }}" >> $GITHUB_ENV
-          echo "FRONTEND_IMAGE=ghcr.io/${{ env.OWNER_LC }}/to-do-application/frontend:pr-${{ github.event.pull_request.number }}" >> $GITHUB_ENV
-
-      - name: Start Temporary Test Stack
-        run: |
-          # Ensure LF line endings on the init script (prevent CRLF windows host issues)
-          sed -i 's/\r$//' scripts/localstack-init.sh
-
-          docker compose -f docker-compose.test.yml up -d
-
-          # Wait for services to be ready
-          echo "Waiting for test stack endpoints to be ready..."
-          timeout=120
-          elapsed=0
-          interval=5
-          while [ $elapsed -lt $timeout ]; do
-            if curl -sf http://127.0.0.1:8000/health/ready >/dev/null 2>&1 && curl -sf http://127.0.0.1:8081/ >/dev/null 2>&1; then
-              echo "Services are ready!"
-              break
-            fi
-            echo "Services not ready yet. Waiting $interval seconds... ($elapsed/$timeout)"
-            sleep $interval
-            elapsed=$((elapsed + interval))
-          done
-          if [ $elapsed -ge $timeout ]; then
-            echo "Timeout waiting for test stack to become ready."
-            docker compose -f docker-compose.test.yml logs
-            exit 1
-          fi
-
-      - name: Dump Test Stack Logs on Failure
-        if: failure()
-        run: |
-          docker compose -f docker-compose.test.yml logs
-
-      - name: Run Database Migrations
-        run: |
-          docker compose -f docker-compose.test.yml exec -T test-backend alembic upgrade head
-
-      - name: Seed Database
-        run: |
-          docker compose -f docker-compose.test.yml exec -T test-backend python -B scripts/seed.py
-
-      - name: Run pytest (Backend Unit & Integration)
-        run: |
-          export DATABASE_URL="postgresql+asyncpg://postgres:testpassword@127.0.0.1:5433/todosphere"
-          export REDIS_URL="redis://127.0.0.1:6380/0"
-          cd backend
-          uv run python -B -m pytest tests/ -v --tb=short --cov=src --cov-report=html:../reports/backend-coverage --junitxml=../reports/backend-report.xml
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: "npm"
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install Frontend Dependencies
-        run: |
-          cd frontend
-          npm ci
-
-      - name: Run Vitest (Frontend Unit)
-        run: |
-          cd frontend
-          npm run test:coverage -- --reporter=default --reporter=junit --outputFile=../reports/frontend-report.xml
-
-      - name: Run Playwright E2E Tests
-        run: |
-          cd frontend
-          npx playwright install chromium
-          PLAYWRIGHT_BASE_URL=http://127.0.0.1:8081 npx playwright test --reporter=html
-
-      - name: Run Lighthouse Audit
-        run: |
-          cd frontend
-          if [ -n "$USERPROFILE" ]; then
-            # Windows host / Git Bash environment
-            SEARCH_DIR="${USERPROFILE}/AppData/Local/ms-playwright"
-          else
-            # Linux/macOS
-            SEARCH_DIR="${HOME}/.cache/ms-playwright"
-          fi
-          # Normalize backslashes for bash find command
-          SEARCH_DIR=$(echo "$SEARCH_DIR" | tr '\\' '/')
-          export CHROME_PATH=$(find "$SEARCH_DIR" -name "chrome.exe" -o -name "chrome" -o -name "chromium" 2>/dev/null | head -n 1)
-          npx lighthouse http://127.0.0.1:8081 --output json --output html --output-path ../lighthouse-results --chrome-flags="--headless --no-sandbox --disable-gpu --disable-dev-shm-usage"
-          cd ..
-          cd backend
-          uv run python -B -c "
-          import json, sys
-          with open('../lighthouse-results.report.json', encoding='utf-8') as f:
-              data = json.load(f)
-          c = data['categories']
-          perf, acc, bp, seo = c['performance']['score']*100, c['accessibility']['score']*100, c['best-practices']['score']*100, c['seo']['score']*100
-          print(f'Performance: {perf}, Accessibility: {acc}, Best Practices: {bp}, SEO: {seo}')
-          failed = []
-          if perf < 75: failed.append(f'Performance {perf} < 75')
-          if acc < 80: failed.append(f'Accessibility {acc} < 80')
-          if bp < 80: failed.append(f'Best Practices {bp} < 80')
-          if seo < 75: failed.append(f'SEO {seo} < 75')
-          if failed:
-              print('Lighthouse check failed:', ', '.join(failed), file=sys.stderr)
-              sys.exit(1)
-          "
-          cd ..
-
-      - name: Run Locust Smoke Load Test
-        run: |
-          cd backend
-          uv run python -m locust -f tests/performance/locustfile.py --headless -u 20 -r 5 --run-time 60s --host http://127.0.0.1:8000 --csv=locust_results --only-summary
-          uv run python -B -c "
-          import csv, sys
-          with open('locust_results_stats.csv', encoding='utf-8') as f:
-              reader = csv.DictReader(f)
-              rows = list(reader)
-          agg = next((r for r in rows if r.get('Name') == 'Aggregated'), None)
-          if not agg:
-              print('Error: Aggregated row not found', file=sys.stderr)
-              sys.exit(1)
-          headers = list(agg.keys())
-          p95_key = next((h for h in headers if '95%' in h), None)
-          if not p95_key:
-              print('Error: 95% column not found', file=sys.stderr)
-              sys.exit(1)
-          p95 = float(agg[p95_key])
-          req = int(agg['Request Count'])
-          fail = int(agg['Failure Count'])
-          err_rate = fail / req if req > 0 else 0.0
-          print(f'Locust p95: {p95}ms, Error Rate: {err_rate*100:.2f}%')
-          failed = []
-          if p95 >= 500: failed.append(f'p95 response time {p95}ms >= 500ms')
-          if err_rate >= 0.01: failed.append(f'Error rate {err_rate*100:.2f}% >= 1%')
-          if failed:
-              print('Locust check failed:', ', '.join(failed), file=sys.stderr)
-              sys.exit(1)
-          "
-          cd ..
-
-      - name: Tear Down Temporary Test Stack
-        if: always()
-        run: |
-          docker compose -f docker-compose.test.yml down -v --remove-orphans
-
-      - name: Notify Workflow Status
-        if: always()
-        run: |
-          echo "=== Heavy Testing Status: ${{ job.status }} ==="
-          echo "PR: #${{ github.event.pull_request.number }}"
-          echo "Commit: ${{ env.SHA }}"
-          echo "Workflow Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          # TODO: Configure Slack/Discord/Webhook notifications in your public repo.
-          # Example:
-          # curl -X POST -H 'Content-type: application/json' \
-          #   --data '{"text":"Heavy Testing: ${{ job.status }}. PR: #${{ github.event.pull_request.number }}. Run URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"}' \
-          #   "${{ secrets.NOTIFICATION_WEBHOOK_URL_PLACEHOLDER }}"
-
-      - name: Upload Playwright Report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-report-${{ github.run_id }}
-          path: frontend/playwright-report/
-          if-no-files-found: ignore
-
-      - name: Upload Lighthouse Report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lighthouse-report-${{ github.run_id }}
-          path: ./lighthouse-results.report.*
-          if-no-files-found: ignore
-
-      - name: Upload Locust Stats
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: locust-stats-${{ github.run_id }}
-          path: backend/locust_results_stats.csv
-          if-no-files-found: ignore
-
-      - name: Disk Cleanup
-        if: always()
-        run: |
-          docker rmi ghcr.io/${{ env.OWNER_LC }}/to-do-application/backend:pr-${{ github.event.pull_request.number }} || true
-          docker rmi ghcr.io/${{ env.OWNER_LC }}/to-do-application/frontend:pr-${{ github.event.pull_request.number }} || true
-          docker image prune -f
-
-# Trigger PR build after skip tag removal
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+      - run: uv sync --locked --python 3.12
+        working-directory: backend
+      - name: PostgreSQL integration and coverage
+        run: uv run --locked python scripts/test_backend.py
+        working-directory: backend
