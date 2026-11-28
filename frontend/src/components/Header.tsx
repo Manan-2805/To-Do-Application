@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 
 import { CheckSquare, ClipboardList, LayoutDashboard, ListTodo, LogOut } from "lucide-react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
@@ -13,12 +13,15 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ username, onLogout }) => {
   const navigate = useNavigate();
+  const [logoutError, setLogoutError] = useState("");
 
   const handleLogout = async () => {
+    setLogoutError("");
     try {
       await logout();
     } catch {
-      // Fail silently
+      setLogoutError("Sign-out failed. Please retry.");
+      return;
     }
     onLogout();
     navigate("/login");
@@ -31,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({ username, onLogout }) => {
         <span>TodoSphere</span>
       </Link>
 
-      <nav style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+      <nav aria-label="Main navigation" className="app-navigation">
         <NavLink
           to="/dashboard"
           className={({ isActive }) => `btn ${isActive ? "btn-primary" : "btn-secondary"}`}
@@ -59,6 +62,7 @@ export const Header: React.FC<HeaderProps> = ({ username, onLogout }) => {
           <span style={{ marginLeft: "0.25rem" }}>Audits</span>
         </NavLink>
       </nav>
+      {logoutError && <span role="alert">{logoutError}</span>}
 
       <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
         {username && (

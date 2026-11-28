@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { getMe } from "./api/auth";
+import { client } from "./api/client";
 import Header from "./components/Header";
 import Audit from "./pages/Audit";
 import Dashboard from "./pages/Dashboard";
@@ -16,28 +17,44 @@ export const App: React.FC = () => {
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
 
   useEffect(() => {
+    let active = true;
+    const expireSession = () => {
+      active = false;
+      setUsername("");
+      setAuthenticated(false);
+      setCheckingSession(false);
+    };
+    window.addEventListener("todosphere:session-expired", expireSession);
     const checkSession = async () => {
       try {
         const user = await getMe();
-        setUsername(user.username);
-        setAuthenticated(true);
+        if (active) {
+          setUsername(user.username);
+          setAuthenticated(true);
+        }
       } catch {
-        setAuthenticated(false);
+        if (active) setAuthenticated(false);
       } finally {
-        setCheckingSession(false);
+        if (active) setCheckingSession(false);
       }
     };
 
     // react-doctor-disable-next-line react-doctor/no-initialize-state
-    checkSession();
+    void checkSession();
+    return () => {
+      active = false;
+      window.removeEventListener("todosphere:session-expired", expireSession);
+    };
   }, []);
 
   const handleLoginSuccess = (user: string) => {
+    client.sessionChanged();
     setUsername(user);
     setAuthenticated(true);
   };
 
   const handleLogout = () => {
+    client.sessionChanged();
     setUsername("");
     setAuthenticated(false);
   };

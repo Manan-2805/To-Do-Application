@@ -7,10 +7,13 @@ export interface Task {
   task_name: string;
   description?: string;
   status: TaskStatus;
-  start_time: string;
+  start_time: string | null;
+  original_deadline: string | null;
+  completed_late: boolean | null;
+  version: number;
   expected_end_time: string;
   actual_end_time?: string;
-  attachment_path?: string;
+  has_attachment: boolean;
   total_time_taken_seconds?: number;
   created_at: string;
   updated_at: string;
@@ -64,16 +67,7 @@ export const getStats = (): Promise<DashboardStats> => {
 };
 
 export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
-  const baseUrl = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
-  const response = await fetch(`${baseUrl}/tasks/export/${type}`, {
-    credentials: "include",
-  });
-
-  if (!response.ok) {
-    throw new Error(`Export failed: ${response.statusText}`);
-  }
-
-  const blob = await response.blob();
+  const blob = await client.download(`/tasks/export/${type}`);
   const downloadUrl = window.URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = downloadUrl;
@@ -83,3 +77,8 @@ export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
   a.remove();
   window.URL.revokeObjectURL(downloadUrl);
 };
+
+export const getAttachment = (taskId: string) => client.download(`/tasks/${taskId}/attachment`);
+
+export const removeAttachment = (taskId: string) =>
+  client.delete<void>(`/tasks/${taskId}/attachment`);

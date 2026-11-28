@@ -1,8 +1,8 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { X } from "lucide-react";
 
-import { createTask, updateTask } from "../api/tasks";
+import { createTask, getAttachment, removeAttachment, updateTask } from "../api/tasks";
 import type { Task, TaskStatus } from "../api/tasks";
 
 interface TaskModalProps {
@@ -45,6 +45,62 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
 
   const { taskName, description, expectedEndTime, taskStatus, formError, formSubmitting } =
     formState;
+
+  const originalDisplayDeadline = useRef(expectedEndTime);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [previewUrl, setPreviewUrl] = useState<string>();
+  const [previewType, setPreviewType] = useState<string>();
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    },
+    [previewUrl]
+  );
+
+  const viewAttachment = async () => {
+    if (!activeTask) return;
+    setAttachmentBusy(true);
+    try {
+      const blob = await getAttachment(activeTask.id);
+      setPreviewType(blob.type.split("/")[1]);
+      setPreviewUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setFormState((prev) => ({
+        ...prev,
+        formError: err instanceof Error ? err.message : "Attachment unavailable.",
+      }));
+    } finally {
+      setAttachmentBusy(false);
+    }
+  };
+
+  const discardAttachment = async () => {
+    if (!activeTask || !window.confirm("Remove this attachment?")) return;
+    setAttachmentBusy(true);
+    try {
+      await removeAttachment(activeTask.id);
+      onSuccess();
+    } catch (err) {
+      setFormState((prev) => ({
+        ...prev,
+        formError: err instanceof Error ? err.message : "Removal failed.",
+      }));
+    } finally {
+      setAttachmentBusy(false);
+    }
+  };
 
   const attachmentFileRef = useRef<File | null>(null);
 
@@ -94,7 +150,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
     const formData = new FormData();
     formData.append("task_name", taskName.trim());
     formData.append("description", description.trim());
-    formData.append("expected_end_time", new Date(expectedEndTime).toISOString());
+    if (mode === "create" || expectedEndTime !== originalDisplayDeadline.current) {
+      formData.append("expected_end_time", new Date(expectedEndTime).toISOString());
+    }
     if (attachmentFileRef.current) {
       formData.append("attachment", attachmentFileRef.current);
     }
@@ -105,6 +163,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
         await createTask(formData);
       } else if (mode === "edit" && activeTask) {
         formData.append("status", taskStatus);
+        formData.set("version", String(activeTask.version));
+        if (!description.trim()) formData.set("clear_description", "true");
         await updateTask(activeTask.id, formData);
       }
       onSuccess();
@@ -117,151 +177,194 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
   };
 
   return (
-    <div className="modal-overlay">
-      <div
-        className="card glass-card fade-in"
-        style={{ width: "95%", maxWidth: "500px", position: "relative", padding: "2rem" }}
+    <dialog
+      ref={dialogRef}
+      className="card glass-card task-dialog"
+      aria-labelledby="task-dialog-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!formSubmitting && !attachmentBusy) onClose();
+      }}
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        style={{
+          position: "absolute",
+          top: "1rem",
+          right: "1rem",
+          background: "none",
+          border: "none",
+          cursor: "pointer",
+          color: "var(--text-secondary)",
+        }}
+        aria-label="Close modal"
       >
-        <button
-          type="button"
-          onClick={onClose}
-          style={{
-            position: "absolute",
-            top: "1rem",
-            right: "1rem",
-            background: "none",
-            border: "none",
-            cursor: "pointer",
-            color: "var(--text-secondary)",
-          }}
-          aria-label="Close modal"
-        >
-          <X size={20} />
-        </button>
+        <X size={20} />
+      </button>
 
-        <h3 style={{ fontSize: "1.5rem", marginBottom: "1.5rem", color: "var(--text-primary)" }}>
-          {mode === "create" ? "Create New Task" : "Edit Task"}
-        </h3>
+      <h3
+        id="task-dialog-title"
+        style={{ fontSize: "1.5rem", marginBottom: "1.5rem", color: "var(--text-primary)" }}
+      >
+        {mode === "create" ? "Create New Task" : "Edit Task"}
+      </h3>
 
-        {formError && (
-          <div className="form-error-alert">
-            <AlertCircle size={16} />
-            <span>{formError}</span>
+      {formError && (
+        <div className="form-error-alert" role="alert">
+          <AlertCircle size={16} />
+          <span>{formError}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleFormSubmit}>
+        <div className="form-group">
+          <label className="form-label" htmlFor="taskName">
+            Task Name
+          </label>
+          <input
+            id="taskName"
+            type="text"
+            className="input-field"
+            value={taskName}
+            onChange={(e) => setFormState((prev) => ({ ...prev, taskName: e.target.value }))}
+            disabled={formSubmitting}
+            required
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label" htmlFor="description">
+            Description
+          </label>
+          <textarea
+            id="description"
+            className="input-field"
+            style={{ minHeight: "80px", resize: "vertical" }}
+            value={description}
+            onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
+            disabled={formSubmitting}
+          />
+        </div>
+
+        <div className="form-group">
+          <label className="form-label" htmlFor="expectedEndTime">
+            Deadline
+          </label>
+          <input
+            id="expectedEndTime"
+            type="datetime-local"
+            className="input-field"
+            value={expectedEndTime}
+            onChange={(e) => setFormState((prev) => ({ ...prev, expectedEndTime: e.target.value }))}
+            disabled={formSubmitting || activeTask?.status === "Done"}
+            required
+          />
+        </div>
+
+        {mode === "edit" && activeTask && activeTask.status !== "Done" && (
+          <div className="form-group">
+            <label className="form-label" htmlFor="taskStatus">
+              Status
+            </label>
+            <select
+              id="taskStatus"
+              className="input-field"
+              value={taskStatus}
+              onChange={(e) =>
+                setFormState((prev) => ({
+                  ...prev,
+                  taskStatus: e.target.value as TaskStatus,
+                }))
+              }
+              disabled={formSubmitting}
+            >
+              <option value="Pending">Pending</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Done">Done</option>
+              <option value="Missed">Missed</option>
+            </select>
           </div>
         )}
 
-        <form onSubmit={handleFormSubmit}>
-          <div className="form-group">
-            <label className="form-label" htmlFor="taskName">
-              Task Name
-            </label>
-            <input
-              id="taskName"
-              type="text"
-              className="input-field"
-              value={taskName}
-              onChange={(e) => setFormState((prev) => ({ ...prev, taskName: e.target.value }))}
-              disabled={formSubmitting}
-              required
-            />
-          </div>
+        <div className="form-group">
+          <label className="form-label" htmlFor="attachment">
+            Attachment{" "}
+            <span style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
+              (Max 5MB: JPG, PNG, WEBP)
+            </span>
+          </label>
+          <input
+            id="attachment"
+            type="file"
+            className="input-field"
+            onChange={handleFileChange}
+            disabled={formSubmitting}
+            accept=".jpg,.jpeg,.png,.webp"
+          />
+        </div>
 
-          <div className="form-group">
-            <label className="form-label" htmlFor="description">
-              Description
-            </label>
-            <textarea
-              id="description"
-              className="input-field"
-              style={{ minHeight: "80px", resize: "vertical" }}
-              value={description}
-              onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
-              disabled={formSubmitting}
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="expectedEndTime">
-              Deadline
-            </label>
-            <input
-              id="expectedEndTime"
-              type="datetime-local"
-              className="input-field"
-              value={expectedEndTime}
-              onChange={(e) =>
-                setFormState((prev) => ({ ...prev, expectedEndTime: e.target.value }))
-              }
-              disabled={formSubmitting}
-              required
-            />
-          </div>
-
-          {mode === "edit" && activeTask && activeTask.status !== "Done" && (
-            <div className="form-group">
-              <label className="form-label" htmlFor="taskStatus">
-                Status
-              </label>
-              <select
-                id="taskStatus"
-                className="input-field"
-                value={taskStatus}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    taskStatus: e.target.value as TaskStatus,
-                  }))
-                }
-                disabled={formSubmitting}
-              >
-                <option value="Pending">Pending</option>
-                <option value="In Progress">In Progress</option>
-                <option value="Done">Done</option>
-                <option value="Missed">Missed</option>
-              </select>
-            </div>
-          )}
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="attachment">
-              Attachment{" "}
-              <span style={{ fontSize: "0.75rem", color: "var(--text-secondary)" }}>
-                (Max 5MB: JPG, PNG, WEBP)
-              </span>
-            </label>
-            <input
-              id="attachment"
-              type="file"
-              className="input-field"
-              onChange={handleFileChange}
-              disabled={formSubmitting}
-              accept=".jpg,.jpeg,.png,.webp"
-            />
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              gap: "1rem",
-              marginTop: "2rem",
-              justifyContent: "flex-end",
-            }}
-          >
+        {activeTask?.has_attachment && (
+          <div className="form-group" aria-label="Current attachment">
             <button
               type="button"
               className="btn btn-secondary"
-              onClick={onClose}
-              disabled={formSubmitting}
+              disabled={attachmentBusy}
+              onClick={viewAttachment}
             >
-              Cancel
+              View image
             </button>
-            <button type="submit" className="btn btn-primary" disabled={formSubmitting}>
-              {formSubmitting ? "Saving..." : "Save"}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={attachmentBusy}
+              onClick={discardAttachment}
+            >
+              Remove image
             </button>
+            {previewUrl && (
+              <>
+                <img
+                  className="attachment-preview"
+                  src={previewUrl}
+                  alt="Task attachment"
+                  width={320}
+                  height={200}
+                />
+                <a
+                  className="btn btn-secondary"
+                  href={previewUrl}
+                  download={`attachment.${previewType || "img"}`}
+                >
+                  Download image
+                </a>
+              </>
+            )}
           </div>
-        </form>
-      </div>
-    </div>
+        )}
+
+        <div
+          style={{
+            display: "flex",
+            gap: "1rem",
+            marginTop: "2rem",
+            justifyContent: "flex-end",
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onClose}
+            disabled={formSubmitting}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={formSubmitting}>
+            {formSubmitting ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 };
 

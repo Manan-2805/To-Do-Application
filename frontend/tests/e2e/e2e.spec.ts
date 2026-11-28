@@ -74,8 +74,29 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await page.fill("#taskName", taskName1);
     await page.fill("#description", "First test task");
     await page.fill("#expectedEndTime", dateString);
+    await page.locator("#attachment").setInputFiles({
+      name: "test.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1uoAAAAASUVORK5CYII=",
+        "base64"
+      ),
+    });
     await page.click('button[type="submit"]');
     await page.waitForSelector(`text=${taskName1}`);
+
+    const attachmentTask = page.getByRole("row").filter({ hasText: taskName1 });
+    await attachmentTask.getByRole("button", { name: "Manage attachment" }).click();
+    await page.getByRole("button", { name: "View image" }).click();
+    await expect(page.getByRole("img", { name: "Task attachment" })).toBeVisible();
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download image" }).click();
+    expect((await download).suggestedFilename()).toBe("attachment.png");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Remove image" }).click();
+    await expect(page.getByRole("button", { name: "View image" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(attachmentTask.getByRole("button", { name: "Manage attachment" })).toHaveCount(0);
 
     // Create Task B
     await page.click("button:has-text('New Task')");
@@ -128,6 +149,16 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await page.click('button[aria-label="Toggle theme"]');
     const resetTheme = await page.evaluate(() => document.body.classList.contains("dark"));
     expect(resetTheme).toBe(initialTheme);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("link", { name: "Tasks" }).click();
+    await expect(page.getByRole("heading", { name: "Task Center" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    const open = page.getByRole("button", { name: "New Task" });
+    await open.click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
 
     // 8. Mandatory Logout
     await page.click('button[aria-label="Logout"]');
