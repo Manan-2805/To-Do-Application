@@ -10,5 +10,6 @@
 | Browser tooling | Vitest and the V8 provider 3.2.6 → 5.1.2. Node types aligned to 24.19.4 | Remove the vulnerable Tinypool dependency path and align type checking with the supported Node runtime. |
 | Lighthouse | 12.8.2 → 13.6.0 | Replace the vulnerable Puppeteer and transitive browser-tool paths. The supported Node 22.19+ requirement fits the Node 24 build and CI. |
 | Container bases | Python 3.12.16 on Alpine 3.24 for release and Debian trixie for local development. Node 24 and nginx 1.30 on Alpine 3.23 | The Debian production candidate reported 13 distinct unfixed HIGH OS advisories. The pinned Alpine production candidate used compatible wheels, passed the browser stack, and reported zero HIGH/CRITICAL findings. |
+| GitHub Actions | Checkout 4.2.2 → 7.0.0 and upload-artifact 4 → 7.0.0 | Use supported Node 24 action runtimes. Both actions are pinned by full commit SHA. |
 
 External package references. [Official Python images](https://hub.docker.com/_/python) · [Lighthouse 13.6.0 release](https://github.com/GoogleChrome/lighthouse/releases/tag/v13.6.0).

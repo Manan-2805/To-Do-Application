@@ -33,6 +33,7 @@
 - Run PR verification without registry writes and publish only per-run candidate tags after trusted development pushes.
 - Scan and smoke-test the exact published digest pair, then attest a release record only after the required checks succeed.
 - Disable issue-triggered branch creation and keep persistent runners outside the checked-in workflow path.
+- Pin the hosted uv version and disable shared uv caching to avoid contention between the two hosted gates. Use the supported Node 24 checkout and artifact actions.
 
 ## Manual deployment
 
