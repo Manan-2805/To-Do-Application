@@ -1,3 +1,4 @@
+import datetime
 import time
 import uuid
 from unittest.mock import AsyncMock, MagicMock
@@ -28,7 +29,11 @@ async def test_get_current_user_no_token():
 async def test_get_current_user_invalid_type():
     """Test get_current_user raises exception when token is not type access."""
     token = jwt.encode(
-        {"type": "refresh", "sub": "user_id"},
+        {
+            "type": "refresh",
+            "sub": "user_id",
+            "exp": datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=5),
+        },
         settings.JWT_ACCESS_SECRET,
         algorithm="HS256",
     )
@@ -45,7 +50,12 @@ async def test_get_current_user_invalid_type():
 async def test_get_current_user_missing_sub():
     """Test get_current_user raises exception when subject is missing."""
     token = jwt.encode(
-        {"type": "access"}, settings.JWT_ACCESS_SECRET, algorithm="HS256"
+        {
+            "type": "access",
+            "exp": datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=5),
+        },
+        settings.JWT_ACCESS_SECRET,
+        algorithm="HS256",
     )
 
     mock_request = MagicMock(spec=Request)
@@ -53,7 +63,7 @@ async def test_get_current_user_missing_sub():
 
     with pytest.raises(InvalidTokenException) as exc:
         await get_current_user(mock_request, db=AsyncMock())
-    assert "Token subject payload missing" in str(exc.value)
+    assert "Invalid access token" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -84,13 +94,15 @@ async def test_get_current_user_invalid_token():
 
 
 @pytest.mark.asyncio
-async def test_get_current_user_non_existent_user(db_session: AsyncSession):
+async def test_get_current_user_non_existent_user():
     """Test get_current_user raises exception when user is not found in database."""
     token = create_access_token(subject=str(uuid.uuid4()))
 
     mock_request = MagicMock(spec=Request)
     mock_request.cookies = {"access_token": token}
 
+    session = AsyncMock(spec=AsyncSession)
+    session.get.return_value = None
     with pytest.raises(InvalidTokenException) as exc:
-        await get_current_user(mock_request, db=db_session)
+        await get_current_user(mock_request, db=session)
     assert "User associated with token does not exist" in str(exc.value)

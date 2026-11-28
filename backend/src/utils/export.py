@@ -1,4 +1,7 @@
+import datetime
 import io
+import re
+from html import escape
 
 from openpyxl import Workbook
 from reportlab.lib import colors
@@ -7,6 +10,14 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from src.models.task import Task
+
+
+def timestamp(value: datetime.datetime | None) -> str:
+    return value.astimezone(datetime.UTC).isoformat(timespec="seconds") if value else ""
+
+
+def clean_text(value: str) -> str:
+    return re.sub(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]", "", value)
 
 
 def export_tasks_to_excel(tasks: list[Task]) -> io.BytesIO:
@@ -33,23 +44,20 @@ def export_tasks_to_excel(tasks: list[Task]) -> io.BytesIO:
         ws.append(
             [
                 str(task.id),
-                task.task_name,
-                task.description or "",
+                clean_text(task.task_name),
+                clean_text(task.description or ""),
                 task.status.value,
-                task.start_time.strftime("%Y-%m-%d %H:%M:%S")
-                if task.start_time
-                else "",
-                task.expected_end_time.strftime("%Y-%m-%d %H:%M:%S")
-                if task.expected_end_time
-                else "",
-                task.actual_end_time.strftime("%Y-%m-%d %H:%M:%S")
-                if task.actual_end_time
-                else "",
+                timestamp(task.start_time),
+                timestamp(task.expected_end_time),
+                timestamp(task.actual_end_time),
                 task.total_time_taken_seconds
                 if task.total_time_taken_seconds is not None
                 else "",
             ]
         )
+
+        for column in (2, 3):
+            ws.cell(row=ws.max_row, column=column).data_type = "s"
 
     out = io.BytesIO()
     wb.save(out)
@@ -70,19 +78,20 @@ def export_tasks_to_pdf(tasks: list[Task]) -> io.BytesIO:
     story.append(Spacer(1, 20))
 
     # Table data
-    data = [["Task Name", "Status", "Start Time", "Expected Deadline"]]
+    data: list[list[str | Paragraph]] = [
+        ["Task Name", "Status", "Start (UTC)", "Deadline (UTC)"]
+    ]
     for task in tasks:
-        start_str = (
-            task.start_time.strftime("%Y-%m-%d %H:%M") if task.start_time else ""
+        data.append(
+            [
+                Paragraph(escape(clean_text(task.task_name)), styles["BodyText"]),
+                task.status.value,
+                timestamp(task.start_time),
+                timestamp(task.expected_end_time),
+            ]
         )
-        end_str = (
-            task.expected_end_time.strftime("%Y-%m-%d %H:%M")
-            if task.expected_end_time
-            else ""
-        )
-        data.append([task.task_name, task.status.value, start_str, end_str])
 
-    t = Table(data, colWidths=[200, 80, 110, 110])
+    t = Table(data, colWidths=[155, 65, 112, 112], repeatRows=1)
     t.setStyle(
         TableStyle(
             [

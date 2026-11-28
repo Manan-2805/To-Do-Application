@@ -11,6 +11,7 @@ from src.core.exceptions import (
     DuplicateEntityException,
     InvalidCredentialsException,
     InvalidTokenException,
+    RefreshOverlapException,
     TokenExpiredException,
 )
 from src.core.security import (
@@ -20,7 +21,7 @@ from src.core.security import (
     hash_password_async,
     verify_password_async,
 )
-from src.models.refresh_token import RefreshToken
+from src.models.refresh_token import RefreshFamily, RefreshToken
 from src.models.user import User
 from src.repositories.refresh_token import RefreshTokenRepository
 from src.repositories.user import UserRepository
@@ -50,9 +51,14 @@ class AuthService:
         hashed = await hash_password_async(password)
         new_user = User(username=username, hashed_password=hashed)
 
-        await self.user_repo.create(new_user)
+        try:
+            await self.user_repo.create(new_user)
+        except IntegrityError as exc:
+            await self.session.rollback()
+            if getattr(exc.orig, "sqlstate", None) == "23505":
+                raise DuplicateEntityException("Username is already taken.") from exc
+            raise
 
-        # Log Audit
         await self.audit_service.log_action(
             user_id=new_user.id,
             action="signup",
@@ -60,14 +66,7 @@ class AuthService:
             entity_id=str(new_user.id),
             metadata={"username": username},
         )
-
-        try:
-            await self.session.commit()
-        except IntegrityError as e:
-            await self.session.rollback()
-            raise DuplicateEntityException(
-                f"Username '{username}' is already taken."
-            ) from e
+        await self.session.commit()
         return new_user
 
     async def login_user(
@@ -88,8 +87,14 @@ class AuthService:
             days=settings.REFRESH_TOKEN_EXPIRE_DAYS
         )
 
+        family = RefreshFamily(user_id=user.id, expires_at=expires_at)
+        self.session.add(family)
+        await self.session.flush()
         rt_entity = RefreshToken(
-            user_id=user.id, token_hash=token_hash, expires_at=expires_at
+            user_id=user.id,
+            family_id=family.id,
+            token_hash=token_hash,
+            expires_at=expires_at,
         )
         await self.token_repo.create(rt_entity)
 
@@ -106,83 +111,84 @@ class AuthService:
         await self.session.commit()
         return access_token, refresh_token, user
 
+    async def _lock_session(self, token: str) -> tuple[RefreshFamily, RefreshToken]:
+        try:
+            payload = decode_token(token, settings.JWT_REFRESH_SECRET)
+            user_id = uuid.UUID(payload["sub"])
+            if payload["type"] != "refresh":
+                raise InvalidTokenException()
+        except jwt.ExpiredSignatureError as exc:
+            raise TokenExpiredException("Refresh token expired") from exc
+        except (jwt.InvalidTokenError, ValueError, TypeError) as exc:
+            raise InvalidTokenException() from exc
+
+        stored = await self.token_repo.get_by_hash(self._hash_token(token))
+        if stored is None or stored.family_id is None or stored.user_id != user_id:
+            raise InvalidTokenException()
+
+        family = await self.token_repo.lock_family(stored.family_id)
+        if family is None or family.user_id != user_id or family.revoked_at is not None:
+            raise InvalidTokenException()
+        await self.session.refresh(stored)
+        if family.expires_at <= datetime.datetime.now(datetime.UTC):
+            raise TokenExpiredException("Refresh session expired")
+        return family, stored
+
     async def refresh_session(
         self, refresh_token: str, ip_address: str, user_agent: str
     ) -> tuple[str, str]:
-        """Rotate refresh token and return new access/refresh pairs."""
-        try:
-            payload = decode_token(refresh_token, settings.JWT_REFRESH_SECRET)
-            if payload.get("type") != "refresh":
-                raise InvalidTokenException("Invalid token type")
-        except jwt.ExpiredSignatureError:
-            raise TokenExpiredException("Refresh token expired")
-        except jwt.InvalidTokenError:
-            raise InvalidTokenException("Invalid refresh token")
-
-        user_id = uuid.UUID(payload["sub"])
-        token_hash = self._hash_token(refresh_token)
-
-        # Find token in database
-        stored_token = await self.token_repo.get_by_hash(token_hash)
-        if not stored_token or stored_token.revoked_at is not None:
-            # Refresh token reuse detection: revoke all sessions for safety
-            await self.token_repo.revoke_all_for_user(user_id)
+        received_at = datetime.datetime.now(datetime.UTC)
+        family, stored = await self._lock_session(refresh_token)
+        now = datetime.datetime.now(datetime.UTC)
+        if stored.revoked_at is not None:
+            if received_at <= stored.revoked_at + datetime.timedelta(seconds=5):
+                await self.session.rollback()
+                raise RefreshOverlapException()
+            family.revoked_at = now
+            await self.audit_service.log_action(
+                user_id=family.user_id,
+                action="refresh_reuse",
+                entity_type="session",
+                entity_id=str(family.id),
+            )
             await self.session.commit()
-            raise InvalidTokenException("Refresh token was revoked or invalid")
+            raise InvalidTokenException("Session revoked after refresh token reuse")
 
-        if stored_token.expires_at.replace(tzinfo=datetime.UTC) < datetime.datetime.now(
-            datetime.UTC
-        ):
-            raise TokenExpiredException("Refresh token expired")
-
-        # Revoke old token
-        stored_token.revoked_at = datetime.datetime.now(datetime.UTC)
-
-        # Generate new tokens (rotation)
-        new_access_token = create_access_token(subject=str(user_id))
-        new_refresh_token = create_refresh_token(subject=str(user_id))
-
-        # Store new token
-        new_token_hash = self._hash_token(new_refresh_token)
-        new_expires_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
-            days=settings.REFRESH_TOKEN_EXPIRE_DAYS
+        stored.revoked_at = now
+        subject = str(family.user_id)
+        new_access = create_access_token(subject)
+        new_refresh = create_refresh_token(subject, family.expires_at - now)
+        await self.token_repo.create(
+            RefreshToken(
+                user_id=family.user_id,
+                family_id=family.id,
+                predecessor_id=stored.id,
+                token_hash=self._hash_token(new_refresh),
+                expires_at=family.expires_at,
+            )
         )
-
-        new_rt = RefreshToken(
-            user_id=user_id, token_hash=new_token_hash, expires_at=new_expires_at
-        )
-        await self.token_repo.create(new_rt)
-
-        # Log Audit
         await self.audit_service.log_action(
-            user_id=user_id,
+            user_id=family.user_id,
             action="refresh",
             entity_type="session",
-            entity_id=str(stored_token.id),
+            entity_id=str(family.id),
             ip_address=ip_address,
             user_agent=user_agent,
         )
-
         await self.session.commit()
-        return new_access_token, new_refresh_token
+        return new_access, new_refresh
 
     async def logout_user(self, refresh_token: str) -> None:
-        """Revoke the current refresh token session on logout."""
         try:
-            payload = decode_token(refresh_token, settings.JWT_REFRESH_SECRET)
-            user_id = uuid.UUID(payload["sub"])
-        except Exception:
-            return  # Fail silently on logout token decoding
-
-        token_hash = self._hash_token(refresh_token)
-        stored_token = await self.token_repo.get_by_hash(token_hash)
-
-        if stored_token:
-            stored_token.revoked_at = datetime.datetime.now(datetime.UTC)
-            await self.audit_service.log_action(
-                user_id=user_id,
-                action="logout",
-                entity_type="session",
-                entity_id=str(stored_token.id),
-            )
-            await self.session.commit()
+            family, _ = await self._lock_session(refresh_token)
+        except (InvalidTokenException, TokenExpiredException):
+            await self.session.rollback()
+            return
+        family.revoked_at = datetime.datetime.now(datetime.UTC)
+        await self.audit_service.log_action(
+            user_id=family.user_id,
+            action="logout",
+            entity_type="session",
+            entity_id=str(family.id),
+        )
+        await self.session.commit()

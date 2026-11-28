@@ -1,6 +1,5 @@
 import asyncio
 import datetime
-import os
 import uuid
 from typing import Any
 
@@ -18,7 +17,7 @@ _test_hasher: PasswordHash | None = None
 def get_password_hasher() -> PasswordHash:
     """Get the password hasher instance, dynamically optimized for performance testing if enabled."""
     global _hasher, _test_hasher
-    is_perf = os.getenv("PERFORMANCE_TEST") == "true" or os.getenv("TESTING") == "true"
+    is_perf = settings.APP_ENV == "test"
     if is_perf:
         if _test_hasher is None:
             _test_hasher = PasswordHash(
@@ -94,4 +93,9 @@ def create_refresh_token(
 
 def decode_token(token: str, secret: str) -> dict[str, Any]:
     """Decode JWT token using specific secret, raising exception if invalid."""
-    return jwt.decode(token, secret, algorithms=[settings.JWT_ALGORITHM])
+    return jwt.decode(
+        token,
+        secret,
+        algorithms=[settings.JWT_ALGORITHM],
+        options={"require": ["exp", "sub", "type"]},
+    )

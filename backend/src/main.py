@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import logging
-import os
 from collections.abc import AsyncGenerator
 
 from fastapi import FastAPI, Request
@@ -9,13 +8,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
-from slowapi.errors import RateLimitExceeded
 
 from src.core.config import settings
 from src.core.exceptions import TodoSphereException
 from src.core.logging_conf import configure_logging, correlation_id_ctx
 from src.core.middleware import ConsolidatedMiddleware
-from src.core.rate_limit import limiter
 from src.routers.audit import router as audit_router
 from src.routers.auth import router as auth_router
 from src.routers.health import router as health_router
@@ -33,7 +30,7 @@ logger = logging.getLogger("todosphere.main")
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan manager starting and stopping background tasks."""
-    if os.getenv("TESTING") == "True":
+    if settings.APP_ENV == "test":
         yield
         return
     scheduler_task = asyncio.create_task(run_scheduler(interval_seconds=60))
@@ -58,16 +55,13 @@ app = FastAPI(
     title=settings.APP_NAME,
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    docs_url="/docs" if settings.APP_ENV != "public" else None,
+    redoc_url="/redoc" if settings.APP_ENV != "public" else None,
+    openapi_url="/openapi.json" if settings.APP_ENV != "public" else None,
 )
 
 # Prometheus instrumentation
 Instrumentator().instrument(app).expose(app)
-
-# SlowAPI setup
-app.state.limiter = limiter
 
 # Standard CORS Middleware (environment-driven)
 app.add_middleware(
@@ -128,33 +122,13 @@ async def validation_exception_handler(
     )
 
 
-@app.exception_handler(RateLimitExceeded)
-async def rate_limit_exceeded_handler(
-    request: Request,  # noqa: ARG001
-    exc: RateLimitExceeded,  # noqa: ARG001
-) -> JSONResponse:
-    """Handle SlowAPI rate limits and return standardized error response envelope."""
-    return JSONResponse(
-        status_code=429,
-        content={
-            "success": False,
-            "data": None,
-            "error": {
-                "code": "TOO_MANY_REQUESTS",
-                "message": "Rate limit exceeded. Please slow down your requests.",
-            },
-            "correlation_id": correlation_id_ctx.get() or "",
-        },
-    )
-
-
 @app.exception_handler(Exception)
 async def generic_exception_handler(
     request: Request,  # noqa: ARG001
     exc: Exception,
 ) -> JSONResponse:
     """Fallback catch-all handler for unhandled exceptions."""
-    logger.exception(f"Unhandled server error: {exc!s}")
+    logger.error("Unhandled server error (%s)", type(exc).__name__)
     return JSONResponse(
         status_code=500,
         content={

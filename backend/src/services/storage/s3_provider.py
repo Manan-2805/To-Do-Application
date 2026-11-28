@@ -25,18 +25,14 @@ class S3StorageProvider(StorageProvider):
         self._access_key = settings.S3_ACCESS_KEY
         self._secret_key = settings.S3_SECRET_KEY
         self._endpoint_url: str | None = settings.S3_ENDPOINT_URL or None
-        logger.info(
-            "S3StorageProvider initialised. bucket=%s endpoint=%s",
-            self._bucket,
-            self._endpoint_url or "aws-default",
-        )
 
     def _client_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {
-            "region_name": "us-east-1",
-            "aws_access_key_id": self._access_key,
-            "aws_secret_access_key": self._secret_key,
-        }
+        kwargs: dict[str, Any] = {"region_name": settings.S3_REGION}
+        if self._access_key and self._secret_key:
+            kwargs.update(
+                aws_access_key_id=self._access_key,
+                aws_secret_access_key=self._secret_key,
+            )
         if self._endpoint_url:
             kwargs["endpoint_url"] = self._endpoint_url
         return kwargs
@@ -57,10 +53,8 @@ class S3StorageProvider(StorageProvider):
             )
             return file_name
         except Exception as exc:
-            logger.error("S3 upload failed. key=%s error=%s", file_name, exc)
-            raise StorageException(
-                f"Failed to upload file '{file_name}' to S3: {exc}"
-            ) from exc
+            logger.error("S3 upload failed (%s)", type(exc).__name__)
+            raise StorageException("Attachment storage is unavailable.") from exc
 
     async def get_file(self, file_path: str) -> bytes:
         """Download an object from S3 and return its bytes."""
@@ -76,10 +70,8 @@ class S3StorageProvider(StorageProvider):
             )
             return data
         except Exception as exc:
-            logger.error("S3 download failed. key=%s error=%s", file_path, exc)
-            raise StorageException(
-                f"Failed to download file '{file_path}' from S3: {exc}"
-            ) from exc
+            logger.error("S3 download failed (%s)", type(exc).__name__)
+            raise StorageException("Attachment storage is unavailable.") from exc
 
     async def delete_file(self, file_path: str) -> None:
         """Delete an object from S3."""
@@ -90,10 +82,8 @@ class S3StorageProvider(StorageProvider):
                 await client.delete_object(Bucket=self._bucket, Key=file_path)
             logger.debug("Deleted file from S3. key=%s", file_path)
         except Exception as exc:
-            logger.error("S3 delete failed. key=%s error=%s", file_path, exc)
-            raise StorageException(
-                f"Failed to delete file '{file_path}' from S3: {exc}"
-            ) from exc
+            logger.error("S3 delete failed (%s)", type(exc).__name__)
+            raise StorageException("Attachment storage is unavailable.") from exc
 
     async def check_health(self) -> bool:
         """Return True if the configured S3 bucket is reachable."""
@@ -104,7 +94,5 @@ class S3StorageProvider(StorageProvider):
                 await client.head_bucket(Bucket=self._bucket)
             return True
         except Exception as exc:
-            logger.warning(
-                "S3 health check failed. bucket=%s error=%s", self._bucket, exc
-            )
+            logger.warning("S3 health check failed (%s)", type(exc).__name__)
             return False

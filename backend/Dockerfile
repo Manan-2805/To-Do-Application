@@ -1,23 +1,23 @@
-FROM python:3.12-slim AS builder
+FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS builder
 
 WORKDIR /app
 
-RUN apt-get update && apt-get upgrade -y && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache
 
-RUN pip install --no-cache-dir uv
+RUN pip install --no-cache-dir uv==0.13.9
 
 COPY pyproject.toml uv.lock ./
 
 RUN uv sync --frozen --no-dev --no-install-project
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS runtime
 
 WORKDIR /app
 
-RUN apt-get update && apt-get upgrade -y && apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache
 
-RUN groupadd -g 10001 appgroup && \
-    useradd -u 10001 -g appgroup -M -s /sbin/nologin appuser
+RUN addgroup -g 10001 appgroup && \
+    adduser -D -H -u 10001 -G appgroup -s /sbin/nologin appuser
 
 COPY --from=builder /app/.venv /app/.venv
 
@@ -26,7 +26,7 @@ COPY alembic/ /app/alembic/
 COPY alembic.ini /app/alembic.ini
 COPY scripts/ /app/scripts/
 
-RUN mkdir -p /app/uploads && chown -R appuser:appgroup /app
+RUN mkdir -p /app/uploads && chown appuser:appgroup /app/uploads
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -40,4 +40,4 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && granian --interface asgi src.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-2} --runtime-threads ${THREADS:-4} --http1-pipeline-flush"]
+CMD ["sh", "-c", "exec granian --interface asgi src.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-1} --runtime-threads ${THREADS:-4} --http1-pipeline-flush"]

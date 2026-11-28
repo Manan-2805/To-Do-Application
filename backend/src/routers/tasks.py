@@ -1,21 +1,25 @@
+import asyncio
 import datetime
 import uuid
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.logging_conf import correlation_id_ctx
-from src.core.rate_limit import limiter
-from src.core.redis_cache import (
-    get_cached_response,
-    invalidate_user_cache,
-    set_cached_response,
+from src.core.config import settings
+from src.core.exceptions import (
+    BadRequestException,
+    EntityNotFoundException,
+    StorageException,
 )
+from src.core.logging_conf import correlation_id_ctx
+from src.core.rate_limit import limit_requests
 from src.dependencies.auth import get_current_user
 from src.dependencies.database import get_db_session
 from src.dependencies.pagination import PaginationParams
+from src.models.attachment import Attachment
 from src.models.task import TaskStatus
 from src.models.user import User
 from src.schemas.response import APIResponse
@@ -24,6 +28,8 @@ from src.schemas.task import (
     PaginatedTasksResponse,
     TaskResponse,
 )
+from src.services.attachments import MAX_ATTACHMENT_BYTES, replace_attachment
+from src.services.storage import get_storage_provider
 from src.services.task import TaskService
 from src.utils.export import export_tasks_to_excel, export_tasks_to_pdf
 
@@ -31,10 +37,13 @@ from src.utils.export import export_tasks_to_excel, export_tasks_to_pdf
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
 
-@router.post("/", response_model=APIResponse[TaskResponse], status_code=201)
-@limiter.limit("20/minute")
+@router.post(
+    "/",
+    response_model=APIResponse[TaskResponse],
+    status_code=201,
+    dependencies=[Depends(limit_requests("create_task", 20))],
+)
 async def create_task(
-    request: Request,  # noqa: ARG001
     task_name: str = Form(..., min_length=1, max_length=255),
     description: str | None = Form(None, max_length=1000),
     expected_end_time: datetime.datetime = Form(...),
@@ -48,7 +57,7 @@ async def create_task(
     attachment_bytes = None
     attachment_name = None
     if attachment:
-        attachment_bytes = await attachment.read()
+        attachment_bytes = await attachment.read(MAX_ATTACHMENT_BYTES + 1)
         attachment_name = attachment.filename
 
     task = await task_service.create_task(
@@ -59,8 +68,6 @@ async def create_task(
         attachment_name=attachment_name,
         attachment_bytes=attachment_bytes,
     )
-
-    await invalidate_user_cache(current_user.id)
 
     task_data = TaskResponse.model_validate(task)
     return APIResponse(
@@ -74,26 +81,12 @@ async def create_task(
 @router.get("/", response_model=APIResponse[PaginatedTasksResponse])
 async def list_tasks(
     status: TaskStatus | None = Query(None),
-    search: str | None = Query(None),
+    search: str | None = Query(None, max_length=255),
     pagination: PaginationParams = Depends(),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> APIResponse[PaginatedTasksResponse]:
     """Query tasks for user applying status filter, name search, sorting, and pagination."""
-    cache_key = (
-        f"user:{current_user.id}:tasks:list:"
-        f"status={status or 'None'}:"
-        f"search={search or 'None'}:"
-        f"offset={pagination.offset}:"
-        f"limit={pagination.limit}:"
-        f"sort_by={pagination.sort_by}:"
-        f"sort_order={pagination.sort_order}"
-    )
-    cached = await get_cached_response(cache_key)
-    if cached:
-        cached["correlation_id"] = correlation_id_ctx.get()
-        return APIResponse[PaginatedTasksResponse](**cached)
-
     task_service = TaskService(db)
     tasks, total_count = await task_service.get_tasks(
         user_id=current_user.id,
@@ -116,9 +109,6 @@ async def list_tasks(
     res: APIResponse[PaginatedTasksResponse] = APIResponse(
         success=True, data=data, error=None, correlation_id=correlation_id_ctx.get()
     )
-    await set_cached_response(
-        cache_key, res.model_dump(mode="json"), expire_seconds=300
-    )
     return res
 
 
@@ -128,12 +118,6 @@ async def get_dashboard_stats(
     db: AsyncSession = Depends(get_db_session),
 ) -> APIResponse[DashboardStatsResponse]:
     """Fetch task counts grouped by status for dashboard summary cards and pie charts."""
-    cache_key = f"user:{current_user.id}:tasks:stats"
-    cached = await get_cached_response(cache_key)
-    if cached:
-        cached["correlation_id"] = correlation_id_ctx.get()
-        return APIResponse[DashboardStatsResponse](**cached)
-
     task_service = TaskService(db)
     counts = await task_service.get_status_counts(current_user.id)
     total = sum(counts.values())
@@ -142,25 +126,23 @@ async def get_dashboard_stats(
     res: APIResponse[DashboardStatsResponse] = APIResponse(
         success=True, data=data, error=None, correlation_id=correlation_id_ctx.get()
     )
-    await set_cached_response(
-        cache_key, res.model_dump(mode="json"), expire_seconds=300
-    )
     return res
 
 
-@router.get("/export/excel")
-@limiter.limit("10/minute")
+@router.get("/export/excel", dependencies=[Depends(limit_requests("export_excel", 10))])
 async def export_excel(
-    request: Request,  # noqa: ARG001
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> StreamingResponse:
     """Generate and stream task list as an Excel file document."""
     task_service = TaskService(db)
     # Get all active tasks for user (no pagination)
-    tasks, _ = await task_service.get_tasks(user_id=current_user.id, limit=10000)
+    tasks, count = await task_service.get_tasks(user_id=current_user.id, limit=10000)
+    if count > len(tasks):
+        raise BadRequestException("Export exceeds the 10,000 task limit.")
+    await db.commit()
 
-    excel_stream = export_tasks_to_excel(tasks)
+    excel_stream = await asyncio.to_thread(export_tasks_to_excel, tasks)
 
     # Log Audit
     await task_service.audit_service.log_action(
@@ -178,18 +160,19 @@ async def export_excel(
     )
 
 
-@router.get("/export/pdf")
-@limiter.limit("10/minute")
+@router.get("/export/pdf", dependencies=[Depends(limit_requests("export_pdf", 10))])
 async def export_pdf(
-    request: Request,  # noqa: ARG001
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> StreamingResponse:
     """Generate and stream task list as a PDF report."""
     task_service = TaskService(db)
-    tasks, _ = await task_service.get_tasks(user_id=current_user.id, limit=10000)
+    tasks, count = await task_service.get_tasks(user_id=current_user.id, limit=10000)
+    if count > len(tasks):
+        raise BadRequestException("Export exceeds the 10,000 task limit.")
+    await db.commit()
 
-    pdf_stream = export_tasks_to_pdf(tasks)
+    pdf_stream = await asyncio.to_thread(export_tasks_to_pdf, tasks)
 
     # Log Audit
     await task_service.audit_service.log_action(
@@ -214,12 +197,6 @@ async def get_task(
     db: AsyncSession = Depends(get_db_session),
 ) -> APIResponse[TaskResponse]:
     """Fetch details of a specific task."""
-    cache_key = f"user:{current_user.id}:tasks:detail:{task_id}"
-    cached = await get_cached_response(cache_key)
-    if cached:
-        cached["correlation_id"] = correlation_id_ctx.get()
-        return APIResponse[TaskResponse](**cached)
-
     task_service = TaskService(db)
     task = await task_service.get_task_by_id(task_id, current_user.id)
 
@@ -230,21 +207,22 @@ async def get_task(
         error=None,
         correlation_id=correlation_id_ctx.get(),
     )
-    await set_cached_response(
-        cache_key, res.model_dump(mode="json"), expire_seconds=300
-    )
     return res
 
 
-@router.put("/{task_id}", response_model=APIResponse[TaskResponse])
-@limiter.limit("30/minute")
+@router.put(
+    "/{task_id}",
+    response_model=APIResponse[TaskResponse],
+    dependencies=[Depends(limit_requests("update_task", 30))],
+)
 async def update_task(
-    request: Request,  # noqa: ARG001
     task_id: uuid.UUID,
     task_name: str | None = Form(None, min_length=1, max_length=255),
     description: str | None = Form(None, max_length=1000),
     status: TaskStatus | None = Form(None),
     expected_end_time: datetime.datetime | None = Form(None),
+    version: int | None = Form(None, ge=1),
+    clear_description: bool = Form(False),
     attachment: UploadFile | None = File(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
@@ -255,7 +233,7 @@ async def update_task(
     attachment_bytes = None
     attachment_name = None
     if attachment:
-        attachment_bytes = await attachment.read()
+        attachment_bytes = await attachment.read(MAX_ATTACHMENT_BYTES + 1)
         attachment_name = attachment.filename
 
     task = await task_service.update_task(
@@ -267,9 +245,9 @@ async def update_task(
         expected_end_time=expected_end_time,
         attachment_name=attachment_name,
         attachment_bytes=attachment_bytes,
+        version=version,
+        clear_description=clear_description,
     )
-
-    await invalidate_user_cache(current_user.id)
 
     task_data = TaskResponse.model_validate(task)
     return APIResponse(
@@ -280,10 +258,12 @@ async def update_task(
     )
 
 
-@router.delete("/{task_id}", response_model=APIResponse[dict[str, Any]])
-@limiter.limit("20/minute")
+@router.delete(
+    "/{task_id}",
+    response_model=APIResponse[dict[str, Any]],
+    dependencies=[Depends(limit_requests("delete_task", 20))],
+)
 async def delete_task(
-    request: Request,  # noqa: ARG001
     task_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
@@ -292,11 +272,59 @@ async def delete_task(
     task_service = TaskService(db)
     await task_service.soft_delete_task(task_id, current_user.id)
 
-    await invalidate_user_cache(current_user.id)
-
     return APIResponse(
         success=True,
         data={"message": "Task deleted successfully"},
         error=None,
         correlation_id=correlation_id_ctx.get(),
     )
+
+
+@router.get("/{task_id}/attachment")
+async def download_attachment(
+    task_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> Response:
+    task = await TaskService(db).get_task_by_id(task_id, current_user.id)
+    attachment = (
+        await db.get(Attachment, task.attachment_id) if task.attachment_id else None
+    )
+    if attachment is None or attachment.provider != settings.STORAGE_PROVIDER:
+        raise EntityNotFoundException("Attachment not found.")
+    try:
+        content = await asyncio.wait_for(
+            get_storage_provider().get_file(attachment.id.hex), timeout=15
+        )
+    except TimeoutError as exc:
+        raise StorageException("Attachment read timed out.") from exc
+    return Response(
+        content,
+        media_type=attachment.media_type,
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''"
+            + quote(attachment.filename, safe=""),
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.delete("/{task_id}/attachment", status_code=204)
+async def remove_attachment(
+    task_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> Response:
+    service = TaskService(db)
+    task = await service.get_task_by_id(task_id, current_user.id, lock=True)
+    if task.attachment_id is not None:
+        await replace_attachment(db, task, None)
+        task.version += 1
+        await service.audit_service.log_action(
+            user_id=current_user.id,
+            action="attachment_remove",
+            entity_type="task",
+            entity_id=str(task.id),
+        )
+        await db.commit()
+    return Response(status_code=204)

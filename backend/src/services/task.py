@@ -1,15 +1,17 @@
-import contextlib
 import datetime
-import os
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.exceptions import BadRequestException, EntityNotFoundException
+from src.core.exceptions import (
+    BadRequestException,
+    DuplicateEntityException,
+    EntityNotFoundException,
+)
 from src.models.task import Task, TaskStatus
 from src.repositories.task import TaskRepository
+from src.services.attachments import replace_attachment, stage_attachment
 from src.services.audit import AuditService
-from src.services.storage import get_storage_provider
 
 
 class TaskService:
@@ -19,22 +21,13 @@ class TaskService:
         self.session = session
         self.repository = TaskRepository(session)
         self.audit_service = AuditService(session)
-        self.storage_provider = get_storage_provider()
 
-    def _validate_attachment(self, file_name: str, contents: bytes) -> None:
-        """Enforce strict attachment file format and size limits (5 MB)."""
-        # 1. Format validation
-        allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
-        _, ext = os.path.splitext(file_name.lower())
-        if ext not in allowed_extensions:
-            raise BadRequestException(
-                f"Invalid file format '{ext}'. Allowed: {', '.join(allowed_extensions)}"
-            )
-
-        # 2. Size validation (5 MB limit)
-        max_size = 5 * 1024 * 1024
-        if len(contents) > max_size:
-            raise BadRequestException("Attachment exceeds maximum limit of 5 MB.")
+    @staticmethod
+    def _task_name(value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise BadRequestException("Task name cannot be blank.")
+        return value
 
     def _verify_state_transition(self, current: TaskStatus, target: TaskStatus) -> None:
         """Enforce task state machine transition rules."""
@@ -45,9 +38,12 @@ class TaskService:
             raise BadRequestException("Task is in Done state and cannot be modified.")
 
         valid_transitions = {
-            TaskStatus.PENDING: {TaskStatus.IN_PROGRESS, TaskStatus.MISSED},
-            TaskStatus.IN_PROGRESS: {TaskStatus.DONE, TaskStatus.MISSED},
-            TaskStatus.MISSED: {TaskStatus.IN_PROGRESS},
+            TaskStatus.PENDING: {
+                TaskStatus.IN_PROGRESS,
+                TaskStatus.DONE,
+            },
+            TaskStatus.IN_PROGRESS: {TaskStatus.DONE},
+            TaskStatus.MISSED: {TaskStatus.IN_PROGRESS, TaskStatus.DONE},
         }
 
         if target not in valid_transitions.get(current, set()):
@@ -76,9 +72,11 @@ class TaskService:
             sort_order=sort_order,
         )
 
-    async def get_task_by_id(self, task_id: uuid.UUID, user_id: uuid.UUID) -> Task:
+    async def get_task_by_id(
+        self, task_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool = False
+    ) -> Task:
         """Fetch task checking ownership."""
-        task = await self.repository.get_by_id_for_user(task_id, user_id)
+        task = await self.repository.get_by_id_for_user(task_id, user_id, lock=lock)
         if not task:
             raise EntityNotFoundException("Task not found.")
         return task
@@ -99,14 +97,14 @@ class TaskService:
         if expected_end_time.tzinfo is None:
             expected_end_time = expected_end_time.replace(tzinfo=datetime.UTC)
 
-        if expected_end_time < now:
+        if expected_end_time <= now:
             raise BadRequestException("Expected end time cannot be in the past.")
 
-        attachment_path = None
-        if attachment_name and attachment_bytes:
-            self._validate_attachment(attachment_name, attachment_bytes)
-            attachment_path = await self.storage_provider.save_file(
-                attachment_name, attachment_bytes
+        task_name = self._task_name(task_name)
+        attachment = None
+        if attachment_name is not None and attachment_bytes is not None:
+            attachment = await stage_attachment(
+                self.session, attachment_name, attachment_bytes
             )
 
         new_task = Task(
@@ -114,11 +112,12 @@ class TaskService:
             task_name=task_name,
             description=description,
             status=TaskStatus.PENDING,
-            start_time=now,
+            original_deadline=expected_end_time,
             expected_end_time=expected_end_time,
-            attachment_path=attachment_path,
         )
 
+        if attachment is not None:
+            await replace_attachment(self.session, new_task, attachment)
         await self.repository.create(new_task)
 
         # Log Audit
@@ -144,58 +143,75 @@ class TaskService:
         expected_end_time: datetime.datetime | None = None,
         attachment_name: str | None = None,
         attachment_bytes: bytes | None = None,
+        version: int | None = None,
+        clear_description: bool = False,
     ) -> Task:
-        """Update an existing task verifying state rules and attachments."""
-        task = await self.get_task_by_id(task_id, user_id)
+        """Update an owned task under the same lock used by the scheduler."""
+        attachment = None
+        if attachment_name is not None and attachment_bytes is not None:
+            await self.get_task_by_id(task_id, user_id)
+            attachment = await stage_attachment(
+                self.session, attachment_name, attachment_bytes
+            )
+        task = await self.get_task_by_id(task_id, user_id, lock=True)
         old_status = task.status
         now = datetime.datetime.now(datetime.UTC)
+        if version is not None and version != task.version:
+            raise DuplicateEntityException("Task changed; reload before editing.")
 
-        # 1. State machine validation
-        if status:
+        if (
+            task.status in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS)
+            and task.expected_end_time <= now
+        ):
+            task.status = TaskStatus.MISSED
+        if status is not None:
             self._verify_state_transition(task.status, status)
-            task.status = status
+        if (
+            task.status == TaskStatus.MISSED
+            and status == TaskStatus.IN_PROGRESS
+            and expected_end_time is None
+        ):
+            raise BadRequestException("Reopening requires a new future deadline.")
 
-            # Transition actions
-            if status == TaskStatus.DONE:
-                task.actual_end_time = now
-                duration = (now - task.start_time).total_seconds()
-                task.total_time_taken_seconds = int(duration)
-
-        # 2. Field updates
-        if task_name is not None:
-            task.task_name = task_name
-        if description is not None:
-            task.description = description
-
-        # 3. Expected time updates
         if expected_end_time is not None:
             if expected_end_time.tzinfo is None:
                 expected_end_time = expected_end_time.replace(tzinfo=datetime.UTC)
-
-            task_start_time = task.start_time
-            if task_start_time.tzinfo is None:
-                task_start_time = task_start_time.replace(tzinfo=datetime.UTC)
-
-            if expected_end_time < task_start_time:
-                raise BadRequestException(
-                    "Expected end time cannot be earlier than start time."
+            if expected_end_time != task.expected_end_time:
+                if (
+                    old_status == TaskStatus.DONE
+                    or status == TaskStatus.DONE
+                    or expected_end_time <= now
+                ):
+                    raise BadRequestException(
+                        "A new deadline requires an unfinished task and a future time."
+                    )
+                task.original_deadline = (
+                    task.original_deadline or task.expected_end_time
                 )
-            task.expected_end_time = expected_end_time
+                task.expected_end_time = expected_end_time
+        if status is not None and task.status != status:
+            task.status = status
+            if (
+                status in (TaskStatus.IN_PROGRESS, TaskStatus.DONE)
+                and task.start_time is None
+            ):
+                task.start_time = now
+            if status == TaskStatus.DONE:
+                task.actual_end_time = now
+                task.total_time_taken_seconds = int(
+                    (now - (task.start_time or now)).total_seconds()
+                )
+        if task_name is not None:
+            task.task_name = self._task_name(task_name)
+        if description is not None or clear_description:
+            task.description = description or None
 
-        # 4. Attachment updates
-        if attachment_name and attachment_bytes:
-            self._validate_attachment(attachment_name, attachment_bytes)
+        if attachment is not None:
+            await replace_attachment(self.session, task, attachment)
 
-            # Clean up old file
-            if task.attachment_path:
-                with contextlib.suppress(Exception):
-                    await self.storage_provider.delete_file(task.attachment_path)
-
-            task.attachment_path = await self.storage_provider.save_file(
-                attachment_name, attachment_bytes
-            )
-
-        # Log Audit
+        if not self.session.is_modified(task):
+            return task
+        task.version += 1
         metadata = {}
         if old_status != task.status:
             metadata.update(
@@ -218,8 +234,10 @@ class TaskService:
 
     async def soft_delete_task(self, task_id: uuid.UUID, user_id: uuid.UUID) -> None:
         """Soft-delete a task by setting its deleted_at field."""
-        task = await self.get_task_by_id(task_id, user_id)
+        task = await self.get_task_by_id(task_id, user_id, lock=True)
+        task.version += 1
         task.deleted_at = datetime.datetime.now(datetime.UTC)
+        await replace_attachment(self.session, task, None, retention_days=7)
 
         # Log Audit
         await self.audit_service.log_action(

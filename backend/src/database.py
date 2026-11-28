@@ -1,4 +1,3 @@
-import os
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -9,12 +8,13 @@ from src.core.config import settings
 
 
 engine_kwargs: dict[str, Any] = {}
-if os.getenv("TESTING") == "True":
+if settings.APP_ENV == "test":
     engine_kwargs["poolclass"] = NullPool
 else:
-    engine_kwargs["pool_size"] = 40
-    engine_kwargs["max_overflow"] = 20
-    engine_kwargs["pool_timeout"] = 25
+    engine_kwargs["pool_size"] = 4
+    engine_kwargs["max_overflow"] = 2
+    engine_kwargs["pool_timeout"] = 5
+    engine_kwargs["pool_pre_ping"] = True
     engine_kwargs["pool_recycle"] = 1800
 
 engine = create_async_engine(

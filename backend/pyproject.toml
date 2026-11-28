@@ -13,12 +13,11 @@ dependencies = [
     "openpyxl>=3.1.2",
     "pydantic>=2.7.2",
     "pydantic-settings>=2.3.1",
-    "pyjwt>=2.8.0",
+    "pyjwt>=2.15.1",
     "python-multipart>=0.0.9",
     "pwdlib[argon2]>=0.2.0",
     "redis>=5.0.4",
     "reportlab>=4.2.0",
-    "slowapi>=0.1.9",
     "sqlalchemy[asyncio]>=2.0.30",
     "uvicorn[standard]>=0.30.1",
     "prometheus-fastapi-instrumentator>=8.0.0",
@@ -129,17 +128,17 @@ pythonpath = ["."]
 addopts = ["--strict-markers", "-ra"]
 
 [tool.coverage.run]
-fail_under = 90
 source = ["src"]
+concurrency = ["greenlet", "thread"]
 omit = [
     "tests/*",
     "alembic/*",
     "scripts/*",
-    "src/core/tracing.py",
-    "src/services/storage/s3_provider.py",
 ]
 
 [tool.coverage.report]
+fail_under = 90
+precision = 2
 exclude_lines = [
     "pragma: no cover",
     "if TYPE_CHECKING:",

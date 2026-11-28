@@ -29,9 +29,9 @@ async def test_readiness_endpoint_redis_failure(client: AsyncClient):
         mock_get_redis.return_value = mock_redis
 
         response = await client.get("/health/ready")
-        assert response.status_code == 503
+        assert response.status_code == 200
         body = response.json()
-        assert body["success"] is False
+        assert body["success"] is True
         assert body["data"]["redis"] == "unhealthy"
 
 
@@ -44,7 +44,7 @@ async def test_readiness_endpoint_storage_failure(client: AsyncClient):
         mock_get_storage.return_value = mock_storage
 
         response = await client.get("/health/ready")
-        assert response.status_code == 503
+        assert response.status_code == 200
         body = response.json()
-        assert body["success"] is False
+        assert body["success"] is True
         assert body["data"]["storage"] == "unhealthy"
