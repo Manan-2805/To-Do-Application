@@ -1,130 +1,44 @@
-# CI/CD Pipeline & Workflows Guide
+# CI, images and local deployment
 
-This document describes the complete CI/CD pipeline and automated workflows configured in the TodoSphere repository. The workflows have been sanitized and hardened for a public open-source environment.
+Pull requests run on GitHub-hosted runners with read-only permissions. They do not publish packages. `Build, Scan and Push` is the existing required check name. On a PR it builds and scans local images. `Run Heavy Tests` applies migrations in a disposable database and enforces 90% backend coverage. Keep the personal deployment machine disconnected from repository runners.
 
----
+After a trusted push to `development`, the hosted release workflow builds each candidate once, publishes per-run candidate tags to GHCR, scans and exercises both immutable digests, and attests `release.json` after all checks pass. Candidate tags alone are insufficient for promotion. No workflow deploys automatically.
 
-## 📐 Pipeline Overview
+## Local image smoke
 
-Our CI/CD architecture operates across a protected branching strategy:
-- `main` (protected): Contains production-ready code. Direct push is disabled.
-- `development`: Active integration branch.
-- `feature/*`: Development branches created dynamically for issues.
+Install the locked backend and frontend tools, then build and verify a pair:
 
-```mermaid
-flowchart TD
-    Issue[Issue Opened] -->|Auto Branch| FeatureBranch[Feature Branch Created]
-    FeatureBranch -->|Commits & Pull Request| PR[PR to development]
-    PR -->|PR Quality Gate| CheckJob[Quality & Security Gate passing]
-    CheckJob -->|PR Merged| Development[development branch]
-    Development -->|Deploy Gate| DeployJob[Deploy to Local KinD Cluster]
-    Development -->|PR to main| MainPR[PR to main]
-    MainPR -->|Validate Source Branch| ProtectMain[Check source is development]
-    ProtectMain -->|PR Merged| Main[main branch]
+```sh
+docker build -t todosphere/backend:local backend
+docker build -t todosphere/frontend:local frontend
+BACKEND_IMAGE=todosphere/backend:local FRONTEND_IMAGE=todosphere/frontend:local \
+  bash scripts/check-stack.sh
 ```
 
----
+The stack uses its own loopback ports, database, Redis and LocalStack bucket and tears down the resources it creates. Set `CHECK_PERFORMANCE=1` to add Lighthouse and a short Locust workload. Set `CHECK_STRESS=1` for a separate read-only readiness stress run. Use the lockfile-matched Chromium. Smoke runs need all dependencies healthy even though the API can serve core work when optional dependencies are degraded.
 
-## 🛠️ Detailed Workflow Documentation
+Run the production containers with the optional LocalStack and Prometheus overlay in one Compose project. Initialize local configuration first and supply synthetic S3 credentials for LocalStack.
 
-### 1. Validate PR Source Branch (`protect-main.yml`)
-- **Purpose**: Enforces that pull requests targeting `main` can only originate from the `development` branch.
-- **Trigger**: Pull requests targeting `main`.
-- **Permissions**:
-  ```yaml
-  permissions:
-    contents: read
-  ```
-- **Key Check**:
-  - Validates that `github.head_ref` is exactly `development`. If not, it fails the run and blocks the PR.
+```sh
+STORAGE_PROVIDER=s3 S3_ENDPOINT_URL=http://localstack:4566 S3_ACCESS_KEY=test S3_SECRET_KEY=test \
+  docker compose -f docker-compose.prod.yml -f docker-compose.infra.yml up --build --wait
+```
 
----
+Prometheus is available at `http://127.0.0.1:9090`. Its `up{job="todosphere-backend"}` query should return 1. Both Compose variants allow a different loopback port via `TODOSPHERE_WEB_PORT` and `TODOSPHERE_API_PORT`.
 
-### 2. Auto Branch on Issue (`branch-create.yml`)
-- **Purpose**: Automatically generates a new feature branch when a GitHub issue is opened.
-- **Trigger**: Issues `opened` event.
-- **Concurrency**: Grouped by issue number (`issue-${{ github.event.issue.number }}`) to avoid race conditions.
-- **Permissions**:
-  ```yaml
-  permissions:
-    contents: write
-    issues: write
-  ```
-- **Key Steps**:
-  1. Generates branch name format: `feature/issue-<issue_number>`.
-  2. Queries the GitHub API to check if the branch exists.
-  3. If it doesn't exist, queries the SHA of the `development` branch and creates the feature branch from it.
-  4. Comments on the issue with instructions to get started.
+## KinD manual promotion
 
----
+Create a dedicated KinD cluster using `k8s/kind-config.yml`, which maps Traefik's NodePort 30080 to loopback port 8080. The rehearsal uses Traefik chart 43.0.0 with `k8s/ingress/traefik-values.yml` and Metrics Server 0.8.1. A self-signed kubelet lab may require Metrics Server's insecure TLS option within that disposable cluster. Keep the KinD node on loopback.
 
-### 3. PR Quality Gate (`pr-check.yml`)
-- **Purpose**: The main pull request gate. Checks code quality, format, types, security vulnerabilities, and builds containers before code can be merged into `development`.
-- **Trigger**: Pull requests targeting `development` with changes in backend, frontend, infrastructure files, or scripts.
-- **Concurrency**: Grouped by PR number (`pr-${{ github.event.pull_request.number }}`) with `cancel-in-progress: true`.
-- **Permissions**: Hardened to job-level least privilege:
-  - `branch-check`, `backend-checks`, `frontend-checks`, `security-scan`, `notify` jobs: `contents: read`.
-  - `build-scan-push` job: `contents: read`, `packages: write` (to push images), `pull-requests: write` (to comment on the PR).
-- **Key Jobs**:
-  - **Branch Up-to-Date Check**: Ensures the PR branch is fully updated with the latest `development` commits.
-  - **Backend Checks**: Installs backend Python dependencies using `uv` and runs:
-    - Ruff (linter & formatter checks)
-    - MyPy (strict type check)
-    - Bandit (security scan)
-    - Pip-audit (dependency vulnerability audit)
-  - **Frontend Checks**: Installs Node.js dependencies and runs:
-    - ESLint & Prettier formatter check
-    - TypeScript compilation (`tsc`)
-    - NPM audit (dependency vulnerability check)
-  - **Security Scan**:
-    - TruffleHog (secret detection scanning)
-    - Trivy (filesystem scanning for CVEs)
-    - Checks for trailing whitespace, merge conflict markers, and large files (>1MB).
-  - **Build, Scan & Push**:
-    - Builds backend & frontend Docker containers.
-    - Scans containers for CVEs using Trivy.
-    - Pushes images to GHCR tagged with `pr-<PR_number>` and comments on the PR with the resulting digests.
-  - **Notify Status**: A consolidated reporting job that runs `if: always()` after all quality checks have executed, providing a single summary of job results and an integration point for Slack or Discord webhooks.
+Create `todosphere` and provision two Kubernetes Secrets through your normal secret entry method. `todosphere-secrets` supplies `DB_PASSWORD` for PostgreSQL, the application `DATABASE_URL`, distinct JWT keys and LocalStack's synthetic S3 credential parameters. `todosphere-migration` supplies `DATABASE_URL` for the DDL role. Use separate roles for a persistent deployment. Configure a read-only registry identity if the candidate package is private. Then:
 
----
+```sh
+bash scripts/bootstrap-kind.sh kind-todosphere
+bash scripts/deploy-release.sh kind-todosphere release.json http://127.0.0.1:8080
+```
 
-### 4. Heavy Testing (`heavy-test.yml`)
-- **Purpose**: Runs heavy unit, integration, end-to-end, performance, and accessibility tests in an active environment.
-- **Trigger**: Triggered when a PR review is `submitted` and approved, or when the `run-heavy-tests` label is added to a PR.
-- **Runner**: Runs on a self-hosted Windows runner `[self-hosted, windows, local, kind]`.
-- **Permissions**: `contents: read`, `packages: read`, `pull-requests: read`.
-- **Key Steps**:
-  1. Pulls the built PR images from GHCR.
-  2. Spins up a temporary isolated test stack using `docker-compose.test.yml`.
-  3. Runs database migrations on the test stack.
-  4. Runs **Pytest** for Backend Unit & Integration tests, producing HTML coverage and JUnit reports.
-  5. Runs **Vitest** for Frontend Unit tests, producing HTML coverage and JUnit reports.
-  6. Runs **Playwright** for E2E tests.
-  7. Runs **Lighthouse Audit** dynamically resolving Playwright's Chromium executable on the Windows host.
-  8. Runs **Locust Smoke Load Test** to verify performance metrics under load.
-  9. Tears down the temporary Docker Compose stack.
-  10. Consolidates notification reports in a final status step.
+Download `release.json` from the successful protected development run. The deploy command needs a GitHub CLI with `gh attestation verify`, jq and kubectl. It checks the signer and run, applies one migration Job before changing standby, verifies both release headers, then changes one ingress route. Post-switch failure restores the previous route. Neither promotion nor routing recovery changes Git history.
 
----
+If the operator process stops unexpectedly, check the named context, the release journal, the observed ingress and the previous image pair. If it left the deploy lock behind, confirm the original process is gone before removing that lock. Re-running the command reconciles an interrupted route change before staging more work. Failed migration Jobs require explicit inspection. Application rollback keeps the forward-compatible database schema.
 
-### 5. Deploy to Development (`deploy-development.yml`)
-- **Purpose**: Automatically deploys the application to the local KinD (Kubernetes in Docker) cluster when changes are merged into `development`.
-- **Trigger**: Direct push to the `development` branch.
-- **Runner**: Runs on a self-hosted Windows runner `[self-hosted, windows, local, kind]`.
-- **Permissions**: `contents: read`, `packages: write` (to delete outdated tags), `pull-requests: read`.
-- **Key Steps**:
-  1. Detects whether the trigger is a direct commit or a merged pull request.
-  2. Pulls built images from GHCR and tags them locally.
-  3. Loads images into the local KinD cluster.
-  4. Applies base Kubernetes manifests (namespace, secrets with safe dev placeholders, configmap, postgres, redis, localstack, backend, frontend, ingress).
-  5. **Blue-Green Deployment**:
-     - Detects the current active slot (blue/green).
-     - Updates the standby slot with the new image digests.
-     - Runs database migrations via `alembic` in the standby pod.
-     - Switches Kubernetes service selectors (traffic routing) to the standby slot.
-     - Runs ingress post-deploy health checks.
-     - If the health check fails, service selectors are automatically reverted back to the active slot (zero-downtime rollback).
-  6. Pushes the stable images to GHCR tagged as `latest`.
-  7. Deletes temporary PR tags from GHCR.
-  8. Cleans up docker containers/images from the runner disk.
-  9. Consolidates notification results in a single final status report.
+Cloudflare Tunnel is optional. Enable public mode only after the actual HTTPS origin, proxy trust chain, non-public service exposure and deployment checks are verified. The default documentation covers the loopback demo.

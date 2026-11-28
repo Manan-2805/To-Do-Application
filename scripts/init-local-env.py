@@ -13,7 +13,9 @@ def main() -> None:
     args = parser.parse_args()
     password = secrets.token_urlsafe(32)
     with open(
-        args.path, "x", encoding="utf-8",
+        args.path,
+        "x",
+        encoding="utf-8",
         opener=lambda path, flags: os.open(path, flags, 0o600),
     ) as output:
         output.write(
