@@ -15,9 +15,9 @@
     "build:visualize": "cross-env ANALYZE=true vite build"
   },
   "dependencies": {
-    "lucide-react": "^1.21.0",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6",
+    "lucide-react": "^1.81.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "react-router-dom": "7.18.7"
   },
   "devDependencies": {
@@ -27,8 +27,8 @@
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.2.0",
     "@types/node": "24.19.4",
-    "@types/react": "^19.2.14",
-    "@types/react-dom": "^19.2.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.1.0",
     "@vitest/coverage-v8": "5.1.2",
     "cross-env": "^7.0.3",
