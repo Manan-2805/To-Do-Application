@@ -1,0 +1,71 @@
+x-backend-environment: &backend-environment
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Generate JWT_ACCESS_SECRET}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Generate JWT_REFRESH_SECRET}
+  REDIS_URL: redis://test-redis:6379/0
+  STORAGE_PROVIDER: s3
+  S3_ACCESS_KEY: test
+  S3_SECRET_KEY: test
+  S3_ENDPOINT_URL: http://test-localstack:4566
+
+services:
+  test-db:
+    image: postgres:16.16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: todosphere
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "todosphere"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  test-redis:
+    image: redis:7.4.12-alpine
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  test-localstack:
+    image: localstack/localstack:3.4
+    environment:
+      SERVICES: s3
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - ./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api head-bucket --bucket todosphere-attachments"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+  test-migrate:
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE}
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-environment
+    depends_on:
+      test-db:
+        condition: service_healthy
+  test-backend:
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE}
+    environment: *backend-environment
+    networks:
+      default:
+        aliases: [backend]
+    depends_on:
+      test-migrate:
+        condition: service_completed_successfully
+      test-redis:
+        condition: service_healthy
+      test-localstack:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1::8000"
+  test-frontend:
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE}
+    depends_on:
+      test-backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1::8080"

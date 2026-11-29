@@ -108,7 +108,11 @@ async def test_tasks_api_attachment_upload(client: AsyncClient):
 
     # Create with attachment
     file_data = {
-        "attachment": ("test_image.png", io.BytesIO(b"dummy_image_data"), "image/png")
+        "attachment": (
+            "test_image.png",
+            io.BytesIO(b"\x89PNG\r\n\x1a\ndummy_image_data"),
+            "image/png",
+        )
     }
     form_data = {
         "task_name": "Attachment Task",
@@ -117,19 +121,31 @@ async def test_tasks_api_attachment_upload(client: AsyncClient):
 
     create_res = await client.post("/api/v1/tasks/", data=form_data, files=file_data)
     assert create_res.status_code == 201
-    assert create_res.json()["data"]["attachment_path"] is not None
+    assert create_res.json()["data"]["has_attachment"] is True
 
     task_id = create_res.json()["data"]["id"]
 
     # Update attachment
     new_file_data = {
-        "attachment": ("new_image.png", io.BytesIO(b"new_dummy_data"), "image/png")
+        "attachment": (
+            "new_image.png",
+            io.BytesIO(b"\x89PNG\r\n\x1a\nnew_dummy_data"),
+            "image/png",
+        )
     }
     update_res = await client.put(
         f"/api/v1/tasks/{task_id}", data={}, files=new_file_data
     )
     assert update_res.status_code == 200
-    assert "new_image.png" in update_res.json()["data"]["attachment_path"]
+    assert update_res.json()["data"]["has_attachment"] is True
+    downloaded = await client.get(f"/api/v1/tasks/{task_id}/attachment")
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"\x89PNG\r\n\x1a\nnew_dummy_data"
+    assert "new_image.png" in downloaded.headers["content-disposition"]
+    assert (
+        await client.delete(f"/api/v1/tasks/{task_id}/attachment")
+    ).status_code == 204
+    assert (await client.get(f"/api/v1/tasks/{task_id}/attachment")).status_code == 404
 
 
 @pytest.mark.asyncio

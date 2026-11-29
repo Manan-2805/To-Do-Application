@@ -1,0 +1,21 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: todosphere-migrate
+  namespace: todosphere
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: todosphere-backend:unconfigured
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - secretRef:
+                name: todosphere-secrets
+            - secretRef:
+                name: todosphere-migration

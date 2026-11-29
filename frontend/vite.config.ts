@@ -17,7 +17,7 @@ export default defineConfig({
   server: {
     port: 8080,
     host: true,
-    allowedHosts: true,
+    allowedHosts: ["localhost"],
     proxy: {
       "/api": {
         target: "http://backend:8000",

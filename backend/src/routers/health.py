@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any
 
@@ -38,27 +39,27 @@ async def readiness_check(
 
     # 1. Check PostgreSQL Database
     try:
-        await db.execute(text("SELECT 1"))
+        await db.execute(text("SELECT 1 FROM attachments LIMIT 1"))
         db_ok = True
-    except Exception as e:
-        logger.error(f"Readiness check failed: database unreachable: {e!s}")
+    except Exception:
+        logger.warning("Database is unavailable or has not been migrated")
 
     # 2. Check Redis Cache
     try:
         redis_client = get_redis_client()
         await redis_client.ping()
         redis_ok = True
-    except Exception as e:
-        logger.error(f"Readiness check failed: Redis unreachable: {e!s}")
+    except Exception:
+        logger.warning("Redis is unavailable")
 
     # 3. Check Attachment Storage
     try:
         storage_provider = get_storage_provider()
-        storage_ok = await storage_provider.check_health()
-    except Exception as e:
-        logger.error(f"Readiness check failed: Storage provider unhealthy: {e!s}")
+        storage_ok = await asyncio.wait_for(storage_provider.check_health(), timeout=2)
+    except Exception:
+        logger.warning("Attachment storage is unavailable")
 
-    ready = db_ok and redis_ok and storage_ok
+    ready = db_ok
     status_code = 200 if ready else 503
     response.status_code = status_code
 
@@ -77,7 +78,7 @@ async def readiness_check(
         data=data,
         error=ErrorDetail(
             code="SERVICE_UNAVAILABLE",
-            message="One or more background services are unreachable or unhealthy.",
+            message="PostgreSQL is unavailable or has not been migrated.",
         ),
         correlation_id=correlation_id_ctx.get(),
     )

@@ -22,7 +22,7 @@ class UserSignUpRequest(UserBase):
 
 
 class UserLoginRequest(UserBase):
-    password: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1, max_length=100)
 
 
 class UserResponse(UserBase):

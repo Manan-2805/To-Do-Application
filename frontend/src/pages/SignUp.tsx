@@ -1,83 +1,29 @@
-import React, { useState } from "react";
+import { useState } from "react";
 
 import { AlertCircle, CheckSquare } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
-import { signUp } from "../api/auth";
+import PasswordField from "../components/PasswordField";
 
-export const SignUp: React.FC = () => {
-  const navigate = useNavigate();
+function signupError(code: string | null): string | null {
+  switch (code) {
+    case "CONFLICT":
+      return "That username is already taken.";
+    case "TOO_MANY_REQUESTS":
+      return "Too many sign-up attempts. Try again in a minute.";
+    case "INVALID_SIGNUP":
+      return "Check your username and make sure both passwords match.";
+    case null:
+      return null;
+    default:
+      return "Sign-up is temporarily unavailable. Try again shortly.";
+  }
+}
 
-  const [formData, setFormData] = useState({
-    username: "",
-    password: "",
-    confirmPassword: "",
-  });
-
-  const [status, setStatus] = useState<{
-    error: string | null;
-    success: string | null;
-    loading: boolean;
-  }>({
-    error: null,
-    success: null,
-    loading: false,
-  });
-
-  const { username, password, confirmPassword } = formData;
-  const { error, success, loading } = status;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setStatus((prev) => ({ ...prev, error: null, success: null }));
-
-    // Front-end validations
-    if (!username.trim() || !password || !confirmPassword) {
-      setStatus((prev) => ({ ...prev, error: "All fields are required." }));
-      return;
-    }
-
-    if (username.length < 3) {
-      setStatus((prev) => ({ ...prev, error: "Username must be at least 3 characters long." }));
-      return;
-    }
-
-    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-      setStatus((prev) => ({
-        ...prev,
-        error: "Username can only contain alphanumeric characters and underscores.",
-      }));
-      return;
-    }
-
-    if (password.length < 8) {
-      setStatus((prev) => ({ ...prev, error: "Password must be at least 8 characters long." }));
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setStatus((prev) => ({ ...prev, error: "Passwords do not match." }));
-      return;
-    }
-
-    setStatus((prev) => ({ ...prev, loading: true }));
-    try {
-      await signUp(username, password, confirmPassword);
-      setStatus((prev) => ({
-        ...prev,
-        success: "Account created successfully! Redirecting to login...",
-      }));
-      setTimeout(() => {
-        navigate("/login");
-      }, 2000);
-    } catch (err: unknown) {
-      const errorMsg =
-        err instanceof Error ? err.message : "Registration failed. Try a different username.";
-      setStatus((prev) => ({ ...prev, error: errorMsg }));
-    } finally {
-      setStatus((prev) => ({ ...prev, loading: false }));
-    }
-  };
+export default function SignUp() {
+  const [params] = useSearchParams();
+  const [submitting, setSubmitting] = useState(false);
+  const error = signupError(params.get("error"));
 
   return (
     <div className="auth-wrapper">
@@ -87,104 +33,68 @@ export const SignUp: React.FC = () => {
             <CheckSquare size={36} style={{ color: "var(--accent-color)" }} />
             <span style={{ fontSize: "2rem" }}>TodoSphere</span>
           </div>
-          <p style={{ color: "var(--text-secondary)", fontSize: "0.95rem" }}>
-            Create your new TodoSphere account
-          </p>
+          <h1 className="auth-heading">Create account</h1>
         </div>
 
         {error && (
-          <div className="form-error-alert">
+          <div className="form-error-alert" role="alert">
             <AlertCircle size={16} />
             <span>{error}</span>
           </div>
         )}
 
-        {success && (
-          <div
-            style={{
-              padding: "0.75rem 1rem",
-              backgroundColor: "rgba(16, 185, 129, 0.1)",
-              color: "var(--success-color)",
-              borderRadius: "8px",
-              fontSize: "0.875rem",
-              marginBottom: "1rem",
-              fontWeight: 500,
-            }}
-          >
-            {success}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit}>
+        <form
+          id="sign-up"
+          method="post"
+          action="/api/v1/auth/browser/signup"
+          autoComplete="on"
+          onSubmit={() => setSubmitting(true)}
+        >
           <div className="form-group">
-            <label className="form-label" htmlFor="username">
+            <label className="form-label" htmlFor="signup-username">
               Username
             </label>
             <input
-              id="username"
+              id="signup-username"
+              name="username"
               type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               className="input-field"
-              placeholder="Min 3 chars, alphanumeric"
-              value={username}
-              onChange={(e) => setFormData((prev) => ({ ...prev, username: e.target.value }))}
-              disabled={loading}
+              minLength={3}
+              maxLength={50}
+              pattern="[A-Za-z0-9_]{3,50}"
+              title="Use 3 to 50 letters, numbers or underscores."
               required
             />
           </div>
 
-          <div className="form-group">
-            <label className="form-label" htmlFor="password">
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              className="input-field"
-              placeholder="Min 8 characters"
-              value={password}
-              onChange={(e) => setFormData((prev) => ({ ...prev, password: e.target.value }))}
-              disabled={loading}
-              required
-            />
-          </div>
-
-          <div className="form-group">
-            <label className="form-label" htmlFor="confirm_password">
-              Confirm Password
-            </label>
-            <input
-              id="confirm_password"
-              type="password"
-              className="input-field"
-              placeholder="Re-enter password"
-              value={confirmPassword}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, confirmPassword: e.target.value }))
-              }
-              disabled={loading}
-              required
-            />
-          </div>
+          <PasswordField id="new-password" label="Password" autoComplete="new-password" />
+          <PasswordField
+            id="confirm-password"
+            name="confirm_password"
+            label="Confirm password"
+            autoComplete="new-password"
+          />
 
           <button
             type="submit"
             className="btn btn-primary"
             style={{ width: "100%", marginTop: "1rem" }}
-            disabled={loading}
+            disabled={submitting}
           >
-            {loading ? "Creating account..." : "Sign Up"}
+            {submitting ? "Creating account…" : "Create account"}
           </button>
         </form>
 
         <div style={{ textAlign: "center", marginTop: "1.5rem", fontSize: "0.875rem" }}>
           <span style={{ color: "var(--text-secondary)" }}>Already have an account? </span>
           <Link to="/login" style={{ fontWeight: 600 }}>
-            Login
+            Sign in
           </Link>
         </div>
       </div>
     </div>
   );
-};
-
-export default SignUp;
+}

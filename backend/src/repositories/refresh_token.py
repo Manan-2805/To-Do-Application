@@ -1,10 +1,9 @@
-import datetime
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models.refresh_token import RefreshToken
+from src.models.refresh_token import RefreshFamily, RefreshToken
 from src.repositories.base import BaseRepository
 
 
@@ -20,13 +19,8 @@ class RefreshTokenRepository(BaseRepository[RefreshToken]):
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
-    async def revoke_all_for_user(self, user_id: uuid.UUID) -> None:
-        """Mark all active refresh tokens for a user as revoked."""
-        query = (
-            update(RefreshToken)
-            .where(RefreshToken.user_id == user_id)
-            .where(RefreshToken.revoked_at.is_(None))
-            .values(revoked_at=datetime.datetime.now(datetime.UTC))
+    async def lock_family(self, family_id: uuid.UUID) -> RefreshFamily | None:
+        result = await self.session.execute(
+            select(RefreshFamily).where(RefreshFamily.id == family_id).with_for_update()
         )
-        await self.session.execute(query)
-        await self.session.flush()
+        return result.scalar_one_or_none()

@@ -11,48 +11,61 @@ export interface APIResponse<T> {
   correlation_id: string;
 }
 
-const BASE_URL = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
+export const BASE_URL = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
 
 class APIClient {
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
-    const url = `${BASE_URL}${path}`;
+  private refreshInFlight: Promise<"ok" | "expired" | "retry"> | undefined;
+  private sessionGeneration = 0;
 
-    // Ensure credentials: "include" so HttpOnly cookies are transmitted
-    const defaultOptions: RequestInit = {
-      credentials: "include",
-      ...options,
-      headers: {
-        ...options.headers,
-      },
-    };
+  public sessionChanged() {
+    this.sessionGeneration += 1;
+  }
 
-    // If body is not FormData, set Content-Type to application/json
-    if (defaultOptions.body && !(defaultOptions.body instanceof FormData)) {
-      defaultOptions.headers = {
-        "Content-Type": "application/json",
-        ...defaultOptions.headers,
-      };
+  private async send(path: string, options: RequestInit): Promise<Response> {
+    const headers = new Headers(options.headers);
+    if (options.body && !(options.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
     }
-
-    const response = await fetch(url, defaultOptions);
-
-    // Handle HTTP status code 401 with potential silent refresh trigger
-    if (
-      response.status === 401 &&
-      !path.includes("/auth/refresh") &&
-      !path.includes("/auth/login")
-    ) {
-      try {
-        const refreshOk = await this.refreshToken();
-        if (refreshOk) {
-          // Retry original request
-          return await this.request<T>(path, options);
-        }
-      } catch {
-        // Clear session or bubble up
+    const requestOptions: RequestInit = { credentials: "include", ...options, headers };
+    const generation = this.sessionGeneration;
+    const send = () => fetch(`${BASE_URL}${path}`, requestOptions);
+    const initial =
+      path === "/auth/logout" && navigator.locks
+        ? await navigator.locks.request("todosphere-session", send)
+        : await send();
+    if (initial.status !== 401 || path === "/auth/login" || path === "/auth/logout") {
+      return initial;
+    }
+    const refresh = await this.refreshToken();
+    if (generation !== this.sessionGeneration) {
+      throw new Error("Session changed. Please retry.");
+    }
+    if (refresh === "retry") {
+      const retry = await send();
+      if (retry.status === 401) {
+        throw new Error("Session refresh is temporarily unavailable. Please retry.");
       }
-      throw new Error("Unauthorized");
+      return retry;
     }
+    const response = refresh === "ok" ? await send() : initial;
+    if (response.status === 401 && generation === this.sessionGeneration) {
+      this.sessionChanged();
+      window.dispatchEvent(new Event("todosphere:session-expired"));
+    }
+    return response;
+  }
+
+  public async download(path: string): Promise<Blob> {
+    const response = await this.send(path, { method: "GET" });
+    if (!response.ok) {
+      const error = (await response.json().catch(() => null)) as APIResponse<never> | null;
+      throw new Error(error?.error?.message ?? `Download failed (${response.status})`);
+    }
+    return response.blob();
+  }
+
+  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const response = await this.send(path, options);
 
     if (response.status === 204) {
       return {} as T;
@@ -80,13 +93,29 @@ class APIClient {
     return result.data as T;
   }
 
-  private async refreshToken(): Promise<boolean> {
-    const url = `${BASE_URL}/auth/refresh`;
-    const response = await fetch(url, {
-      method: "POST",
-      credentials: "include",
-    });
-    return response.ok;
+  private refreshToken(): Promise<"ok" | "expired" | "retry"> {
+    if (!this.refreshInFlight) {
+      const rotate = () =>
+        fetch(`${BASE_URL}/auth/refresh`, {
+          method: "POST",
+          credentials: "include",
+        });
+      const response = navigator.locks
+        ? navigator.locks.request("todosphere-session", rotate)
+        : rotate();
+      this.refreshInFlight = response
+        .then((response) =>
+          response.ok
+            ? ("ok" as const)
+            : response.status === 401
+              ? ("expired" as const)
+              : ("retry" as const)
+        )
+        .finally(() => {
+          this.refreshInFlight = undefined;
+        });
+    }
+    return this.refreshInFlight;
   }
 
   public get<T>(path: string, headers?: HeadersInit): Promise<T> {

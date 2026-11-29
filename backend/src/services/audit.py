@@ -3,7 +3,6 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.redis_cache import invalidate_user_cache
 from src.models.audit import AuditLog
 from src.repositories.audit import AuditRepository
 
@@ -26,9 +25,6 @@ class AuditService:
         user_agent: str | None = None,
     ) -> AuditLog:
         """Create and write an audit record to DB state (does not commit)."""
-        if user_id:
-            await invalidate_user_cache(user_id)
-
         log_entry = AuditLog(
             user_id=user_id,
             action=action,

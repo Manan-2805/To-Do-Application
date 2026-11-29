@@ -38,14 +38,16 @@ class AuditRepository(BaseRepository[AuditLog]):
         if filters:
             query = query.where(and_(*filters))
 
-        sort_attr = getattr(AuditLog, sort_by, None)
+        sort_attr = {"created_at": AuditLog.created_at, "action": AuditLog.action}.get(
+            sort_by
+        )
         if sort_attr is None:
             sort_attr = AuditLog.created_at
 
         if sort_order == "desc":
-            query = query.order_by(sort_attr.desc())
+            query = query.order_by(sort_attr.desc(), AuditLog.id)
         else:
-            query = query.order_by(sort_attr.asc())
+            query = query.order_by(sort_attr.asc(), AuditLog.id)
 
         query = query.offset(offset).limit(limit)
         result = await self.session.execute(query)

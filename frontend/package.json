@@ -12,14 +12,13 @@
     "format:check": "prettier --check .",
     "test:unit": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "build:visualize": "cross-env ANALYZE=true vite build",
-    "prepare": "cd .. && husky frontend/.husky"
+    "build:visualize": "cross-env ANALYZE=true vite build"
   },
   "dependencies": {
-    "lucide-react": "^1.17.0",
+    "lucide-react": "^1.21.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
-    "react-router-dom": "^7.17.0"
+    "react-router-dom": "7.18.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
@@ -27,11 +26,11 @@
     "@testing-library/dom": "^10.4.0",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.2.0",
-    "@types/node": "^24.12.3",
+    "@types/node": "24.19.4",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.0",
-    "@vitest/coverage-v8": "^3.2.6",
+    "@vitest/coverage-v8": "5.1.2",
     "cross-env": "^7.0.3",
     "eslint": "^9.39.0",
     "eslint-config-prettier": "^10.0.1",
@@ -41,20 +40,18 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.6.0",
-    "husky": "^9.1.7",
     "jsdom": "^26.0.0",
-    "lighthouse": "^12.3.0",
-    "lint-staged": "^15.4.3",
-    "prettier": "^3.5.1",
+    "lighthouse": "13.6.0",
+    "prettier": "^3.8.4",
     "rollup-plugin-visualizer": "^5.12.0",
     "tslib": "^2.8.1",
     "typescript": "~6.0.2",
-    "typescript-eslint": "^8.59.2",
-    "vite": "^7.3.5",
-    "vitest": "^3.2.6"
+    "typescript-eslint": "^8.61.1",
+    "vite": "7.3.8",
+    "vitest": "5.1.2"
   },
-  "lint-staged": {
-    "*.{js,ts,tsx,css,json,md}": "prettier --write",
-    "*.{js,ts,tsx}": "eslint --fix"
+  "overrides": {
+    "esbuild": "^0.25.0",
+    "@opentelemetry/core": "^2.8.0"
   }
 }

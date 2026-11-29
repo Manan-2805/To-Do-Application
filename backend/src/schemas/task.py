@@ -30,10 +30,13 @@ class TaskResponse(BaseModel):
     task_name: str
     description: str | None = None
     status: TaskStatus
-    start_time: datetime.datetime
+    start_time: datetime.datetime | None
+    original_deadline: datetime.datetime | None
+    completed_late: bool | None
+    version: int
     expected_end_time: datetime.datetime
     actual_end_time: datetime.datetime | None = None
-    attachment_path: str | None = None
+    has_attachment: bool
     total_time_taken_seconds: int | None = None
     created_at: datetime.datetime
     updated_at: datetime.datetime

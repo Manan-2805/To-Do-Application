@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 
 import { Terminal } from "lucide-react";
 
 import { getAudits } from "../api/audit";
 import type { AuditLog } from "../api/audit";
+import { createDateTimeFormatter } from "../utils/displayTime";
+import type { DisplaySettings } from "../utils/displayTime";
 
-export const Audit: React.FC = () => {
+export const Audit: React.FC<{ display: DisplaySettings }> = ({ display }) => {
+  const formatDateTime = useMemo(() => createDateTimeFormatter(display), [display]);
   const [page, setPage] = useState<number>(1);
   const [limit] = useState<number>(10);
   const [state, setState] = useState<{
@@ -110,7 +113,7 @@ export const Audit: React.FC = () => {
                   <tr key={log.id}>
                     <td>
                       <span style={{ fontSize: "0.85rem", fontWeight: 550 }}>
-                        {new Date(log.created_at).toLocaleString()}
+                        <time dateTime={log.created_at}>{formatDateTime(log.created_at)}</time>
                       </span>
                     </td>
                     <td>

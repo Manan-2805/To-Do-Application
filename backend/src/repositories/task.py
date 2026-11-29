@@ -15,12 +15,14 @@ class TaskRepository(BaseRepository[Task]):
         super().__init__(Task, session)
 
     async def get_by_id_for_user(
-        self, task_id: uuid.UUID, user_id: uuid.UUID
+        self, task_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool = False
     ) -> Task | None:
         """Fetch active task for user, filtering out soft-deleted."""
         query = select(Task).where(
             and_(Task.id == task_id, Task.user_id == user_id, Task.deleted_at.is_(None))
         )
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
@@ -41,7 +43,7 @@ class TaskRepository(BaseRepository[Task]):
         if status:
             filters.append(Task.status == status)
         if search:
-            filters.append(Task.task_name.ilike(f"%{search}%"))
+            filters.append(Task.task_name.icontains(search, autoescape=True))
 
         # Count total matches
         count_query = select(func.count()).select_from(Task).where(and_(*filters))
@@ -50,14 +52,14 @@ class TaskRepository(BaseRepository[Task]):
 
         # Sort and Page
         query = select(Task).where(and_(*filters))
-        sort_attr = getattr(Task, sort_by, None)
-        if sort_attr is None:
-            sort_attr = Task.created_at
-
-        if sort_order == "desc":
-            query = query.order_by(sort_attr.desc())
-        else:
-            query = query.order_by(sort_attr.asc())
+        sort_attr = {
+            "created_at": Task.created_at,
+            "task_name": Task.task_name,
+            "expected_end_time": Task.expected_end_time,
+            "status": Task.status,
+        }.get(sort_by, Task.created_at)
+        ordering = sort_attr.desc() if sort_order == "desc" else sort_attr.asc()
+        query = query.order_by(ordering, Task.id)
 
         query = query.offset(offset).limit(limit)
         result = await self.session.execute(query)
@@ -84,8 +86,10 @@ class TaskRepository(BaseRepository[Task]):
             and_(
                 Task.deleted_at.is_(None),
                 Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS]),
-                Task.expected_end_time < now,
+                Task.expected_end_time <= now,
             )
         )
+        query = query.order_by(Task.expected_end_time, Task.id).limit(100)
+        query = query.with_for_update(skip_locked=True)
         result = await self.session.execute(query)
         return list(result.scalars().all())

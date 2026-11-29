@@ -6,9 +6,13 @@ class PaginationParams:
 
     def __init__(
         self,
-        page: int = Query(1, ge=1, description="Page number (1-indexed)"),
+        page: int = Query(1, ge=1, le=10000, description="Page number (1-indexed)"),
         limit: int = Query(10, ge=1, le=100, description="Number of results per page"),
-        sort_by: str = Query("created_at", description="Field to sort results by"),
+        sort_by: str = Query(
+            "created_at",
+            pattern="^(created_at|task_name|expected_end_time|status|action)$",
+            description="Field to sort results by",
+        ),
         sort_order: str = Query(
             "desc",
             pattern="^(asc|desc)$",

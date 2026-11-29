@@ -1,0 +1,34 @@
+services:
+  localstack:
+    image: localstack/localstack:3.4
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TODOSPHERE_LOCALSTACK_PORT:-4566}:4566"
+    environment:
+      SERVICES: s3
+      AWS_DEFAULT_REGION: us-east-1
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - ./scripts/localstack-init.sh:/etc/localstack/init/ready.d/init.sh:ro
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal s3api head-bucket --bucket todosphere-attachments"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TODOSPHERE_PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+
+volumes:
+  localstack_data:
+    name: ${TODOSPHERE_LOCALSTACK_VOLUME:-todosphere_infra_localstack_data}
+  prometheus_data:
+    name: ${TODOSPHERE_PROMETHEUS_VOLUME:-todosphere_infra_prometheus_data}

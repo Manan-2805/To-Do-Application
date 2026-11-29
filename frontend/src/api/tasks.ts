@@ -1,4 +1,5 @@
-import client from "./client";
+import type { DisplaySettings } from "../utils/displayTime";
+import client, { BASE_URL } from "./client";
 
 export type TaskStatus = "Pending" | "In Progress" | "Done" | "Missed";
 
@@ -7,10 +8,13 @@ export interface Task {
   task_name: string;
   description?: string;
   status: TaskStatus;
-  start_time: string;
+  start_time: string | null;
+  original_deadline: string | null;
+  completed_late: boolean | null;
+  version: number;
   expected_end_time: string;
   actual_end_time?: string;
-  attachment_path?: string;
+  has_attachment: boolean;
   total_time_taken_seconds?: number;
   created_at: string;
   updated_at: string;
@@ -63,17 +67,16 @@ export const getStats = (): Promise<DashboardStats> => {
   return client.get<DashboardStats>("/tasks/stats");
 };
 
-export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
-  const baseUrl = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
-  const response = await fetch(`${baseUrl}/tasks/export/${type}`, {
-    credentials: "include",
+export const downloadExport = async (
+  type: "pdf" | "excel",
+  display: DisplaySettings
+): Promise<void> => {
+  const params = new URLSearchParams({
+    time_zone: display.timeZone,
+    date_format: display.dateFormat,
+    time_format: display.timeFormat,
   });
-
-  if (!response.ok) {
-    throw new Error(`Export failed: ${response.statusText}`);
-  }
-
-  const blob = await response.blob();
+  const blob = await client.download(`/tasks/export/${type}?${params}`);
   const downloadUrl = window.URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = downloadUrl;
@@ -83,3 +86,11 @@ export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
   a.remove();
   window.URL.revokeObjectURL(downloadUrl);
 };
+
+export const getAttachment = (taskId: string) => client.download(`/tasks/${taskId}/attachment`);
+
+export const inlineAttachmentUrl = (taskId: string) =>
+  `${BASE_URL}/tasks/${encodeURIComponent(taskId)}/attachment?inline=true`;
+
+export const removeAttachment = (taskId: string) =>
+  client.delete<void>(`/tasks/${taskId}/attachment`);
