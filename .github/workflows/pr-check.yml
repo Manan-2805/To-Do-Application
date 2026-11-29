@@ -1,7 +1,8 @@
 name: PR Quality Gate
 on:
+  workflow_call:
   pull_request:
-    branches: [development, main]
+    branches: [development]
   push:
     branches: [audit/todosphere-final]
 
@@ -9,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-quality-${{ github.event.pull_request.number || github.ref }}
+  group: pr-quality-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -25,7 +26,7 @@ jobs:
           fetch-depth: 0
       - name: Validate source ancestry
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/development' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/development' && github.event.before) || 'origin/development' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
@@ -57,22 +58,37 @@ jobs:
           npm audit --audit-level=high
       - name: Scan added Git history for secrets
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/development' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/development' && github.event.before) || 'origin/development' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git /repo --redact=100 --log-opts="$BASE_SHA..$HEAD_SHA"
-      - name: Build PR images without registry writes
+      - name: Validate pipeline scripts
         run: |
-          docker build -t todosphere-backend:pr backend
-          docker build -t todosphere-frontend:pr frontend
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+          for script in scripts/*.sh; do bash -n "$script"; done
+          bash scripts/tests/release-evidence.sh
+          bash scripts/tests/release-rollout.sh
+  integration:
+    name: Run Heavy Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          image-ref: todosphere-backend:pr
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
         with:
-          image-ref: todosphere-frontend:pr
-          severity: HIGH,CRITICAL
-          exit-code: "1"
+          version: "0.13.9"
+          enable-cache: false
+      - run: uv sync --locked --python 3.12
+      - name: PostgreSQL and Redis integration, unit tests and 90% coverage
+        run: uv run --locked python scripts/test_backend.py --cov-report=xml
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+          retention-days: 14

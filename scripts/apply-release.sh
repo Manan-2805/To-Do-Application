@@ -35,16 +35,24 @@ wait_release() {
 "${k[@]}" create configmap todosphere-deploy-lock --from-literal=release="$sha"
 scratch=$(mktemp -d)
 forward_pid=
+pending_switch=
 cleanup() {
+  local result=$?
+  if [[ -n "$pending_switch" ]] && ! restore_route; then
+    echo "Automatic routing recovery failed. Inspect the saved release journal." >&2
+    result=1
+  fi
+  run_hook finish_rollout || result=1
   if [[ -n "$forward_pid" ]]; then
     kill "$forward_pid" 2>/dev/null || true
     wait "$forward_pid" 2>/dev/null || true
   fi
-  rm -f -- "$scratch/forward" "$scratch/readiness"
-  rmdir -- "$scratch"
+  rm -rf -- "$scratch"
   "${k[@]}" delete configmap todosphere-deploy-lock --ignore-not-found >/dev/null
+  return "$result"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 journal() {
   "${k[@]}" create configmap todosphere-release-journal \
@@ -55,6 +63,29 @@ journal() {
 }
 journal_data() {
   "${k[@]}" get configmap todosphere-release-journal --ignore-not-found -o "jsonpath={.data.$1}"
+}
+
+restore_route() {
+  if [[ -n "$active" ]]; then
+    switch_to "$active" && wait_release "$url" "$previous_sha" || return 1
+  else
+    "${k[@]}" delete ingress todosphere-ingress --ignore-not-found || return 1
+  fi
+  journal rolled-back "$active" "$standby" "$previous_sha" || return 1
+  pending_switch=
+  echo "Restored previous routing after candidate failure." >&2
+}
+
+run_hook() {
+  local name=$1
+  shift
+  if declare -F "$name" >/dev/null; then
+    "$name" "$@"
+  fi
+}
+
+slot_image() {
+  "${k[@]}" get deployment "todosphere-$1-$2" -o jsonpath='{.spec.template.spec.containers[0].image}'
 }
 
 if [[ $(journal_data phase) == switching ]]; then
@@ -85,11 +116,21 @@ if [[ -n "$active" ]]; then
   wait_release "$url" "$previous_sha" ||
     { echo "Active release could not be verified." >&2; exit 1; }
 fi
-[[ "$previous_sha" != "$sha" ]] || { echo "This release is already active."; exit 0; }
+if [[ "$previous_sha" == "$sha" && $(slot_image backend "$active") == "$backend" &&
+      $(slot_image frontend "$active") == "$frontend" ]]; then
+  echo "This image pair is already active."
+  run_hook verify_existing_release "$active"
+  run_hook record_success
+  exit 0
+fi
 standby=blue
 [[ "$active" != blue ]] || standby=green
 
-job="todosphere-migrate-$sha"
+run_hook guard_release
+run_hook prepare_rollout
+# The same Git SHA can be rebuilt. A migration Job belongs to an exact image pair.
+identity=$(printf '%s\n' "$sha" "$backend" "$frontend" | sha256sum)
+job="todosphere-migrate-${identity:0:40}"
 if ! "${k[@]}" get job "$job" >/dev/null 2>&1; then
   kubectl create --dry-run=client -f k8s/backend/migration-job.yml -o json |
     jq --arg name "$job" --arg image "$backend" \
@@ -99,6 +140,10 @@ fi
 existing_migration_image=$("${k[@]}" get job "$job" -o jsonpath='{.spec.template.spec.containers[0].image}')
 [[ "$existing_migration_image" == "$backend" ]] || { echo "Release migration image mismatch" >&2; exit 1; }
 "${k[@]}" wait --for=condition=complete --timeout=190s "job/$job"
+if [[ -n "$active" ]]; then
+  wait_release "$url" "$previous_sha"
+  run_hook verify_previous_schema
+fi
 
 for component in backend frontend; do
   image=$backend
@@ -121,19 +166,18 @@ if [[ -z "$standby_port" ]] || ! wait_release "http://127.0.0.1:$standby_port" "
   exit 1
 fi
 [[ $(route) == "$active_service" ]] || { echo "Routing changed during standby verification" >&2; exit 1; }
+run_hook guard_release
 journal switching "$active" "$standby" "$previous_sha"
-if switch_to "$standby" && wait_release "$url" "$sha"; then
+pending_switch=yes
+if switch_to "$standby" && wait_release "$url" "$sha" &&
+    run_hook verify_switched_release "$standby" && run_hook guard_release &&
+    run_hook record_success; then
   journal active "$active" "$standby" "$previous_sha"
+  pending_switch=
   echo "Verified release $sha is active on $standby."
   exit 0
 fi
 
-if [[ -n "$active" ]]; then
-  switch_to "$active"
-  wait_release "$url" "$previous_sha"
-else
-  "${k[@]}" delete ingress todosphere-ingress --ignore-not-found
-fi
-journal rolled-back "$active" "$standby" "$previous_sha"
-echo "Post-switch checks failed. Restored previous routing." >&2
+# EXIT restores the previous app for a failed trial or an ordinary cancellation.
+echo "Post-switch candidate verification failed." >&2
 exit 1

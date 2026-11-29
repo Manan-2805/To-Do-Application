@@ -1,30 +1,33 @@
-name: Protect Main Branch
-
+name: Verify Release for Main
 on:
-  pull_request:
-    branches:
-      - main
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
+  actions: read
+  attestations: read
 
 concurrency:
-  group: protect-main-${{ github.event.pull_request.number || github.ref }}
+  group: verify-main-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  check-source-branch:
-    name: Validate PR Source Branch
+  verify:
+    name: Verify release evidence
     runs-on: ubuntu-latest
-
+    timeout-minutes: 8
     steps:
-      - name: Validate source branch
+      # Load only the protected base's verifier. Never check out or run PR code here.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Verify the exact development candidate and lab result
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          BASE_REPO: ${{ github.repository }}
-        run: |
-          if [[ "$HEAD_REF" != development || "$HEAD_REPO" != "$BASE_REPO" ]]; then
-            echo "Main accepts release PRs from this repository's development branch."
-            exit 1
-          fi
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: bash scripts/verify-main-release.sh

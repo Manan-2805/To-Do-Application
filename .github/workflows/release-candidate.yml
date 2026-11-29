@@ -1,4 +1,4 @@
-name: Verified Release Images
+name: Hosted Release Candidate
 on:
   push:
     branches: [development]
@@ -7,84 +7,63 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-candidate-${{ github.ref }}
-  cancel-in-progress: false
+  group: release-candidate-development
+  cancel-in-progress: true
 
 jobs:
-  verify-and-publish:
+  quality:
+    uses: ./.github/workflows/pr-check.yml
+  candidate:
+    needs: quality
+    name: Scan and publish candidate images
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     permissions:
       contents: read
       packages: write
       attestations: write
       id-token: write
     env:
-      SOURCE_SHA: ${{ github.sha }}
+      IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+      TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
-        with:
-          version: "0.13.9"
-          enable-cache: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "24"
-      - working-directory: backend
-        run: |
-          uv sync --locked --python 3.12
-          uv run --locked ruff check .
-          uv run --locked ruff format --check .
-          uv run --locked mypy src
-          uv run --locked bandit -c pyproject.toml -r src
-          uv run --locked pip-audit
-          uv run --locked python scripts/test_backend.py
-      - working-directory: frontend
-        run: |
-          npm ci
-          npm run lint
-          npm run format:check
-          npm run test:coverage
-          npm run build
-          npm audit --audit-level=high
-          npx --no-install playwright install --with-deps chromium
       - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-      - name: Build and publish immutable candidate artifacts
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build both candidate images without publishing
         run: |
           set -euo pipefail
-          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           for component in backend frontend; do
-            image="ghcr.io/${GITHUB_REPOSITORY,,}/$component"
-            docker buildx build --push --platform linux/amd64 --provenance=false               --metadata-file "$RUNNER_TEMP/$component.json"               --tag "$image:candidate-$SOURCE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$component"
-            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/$component.json")
-            echo "${component^^}_IMAGE=$image@$digest" >> "$GITHUB_ENV"
+            docker buildx build --load --platform linux/amd64 --provenance=false \
+              --tag "${IMAGE_PREFIX,,}/$component:$TAG" "$component"
           done
+          echo "CANDIDATE_BACKEND=${IMAGE_PREFIX,,}/backend:$TAG" >> "$GITHUB_ENV"
+          echo "CANDIDATE_FRONTEND=${IMAGE_PREFIX,,}/frontend:$TAG" >> "$GITHUB_ENV"
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.BACKEND_IMAGE }}
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: ${{ env.FRONTEND_IMAGE }}
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-      - name: Verify the candidate pair
         env:
-          CHECK_PERFORMANCE: "1"
-        run: bash scripts/check-stack.sh
-      - name: Write release record
-        run: |
-          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$SOURCE_SHA"             --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT"             --arg backend "$BACKEND_IMAGE" --arg frontend "$FRONTEND_IMAGE"             '{repository:$repo,source_sha:$sha,run_id:$run,run_attempt:$attempt,backend:$backend,frontend:$frontend,platform:"linux/amd64"}' > release.json
+          TRIVY_IMAGE_SRC: docker
+        with:
+          image-ref: ${{ env.CANDIDATE_BACKEND }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+        with:
+          image-ref: ${{ env.CANDIDATE_FRONTEND }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Publish the scanned images and write their digest record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish-candidate.sh
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: release.json
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
         with:
-          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          name: candidate-${{ github.run_attempt }}
           path: release.json
+          retention-days: 30
           if-no-files-found: error

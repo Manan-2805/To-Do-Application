@@ -37,6 +37,13 @@ spec:
                 name: todosphere-config
             - secretRef:
                 name: todosphere-secrets
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /health/live

@@ -38,3 +38,9 @@ backend/tests/performance/locust-report.html
 reports/
 /lighthouse-report.json
 /locust-report_*.csv
+
+# Release lab and downloaded evidence
+/lab-results/
+/.candidate/
+/release.json
+/testing.json
