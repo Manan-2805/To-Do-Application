@@ -1,4 +1,4 @@
-name: Local Release Testing
+name: KinD Release Testing
 on:
   workflow_run:
     workflows: [Hosted Release Candidate]
@@ -11,53 +11,43 @@ permissions:
   attestations: read
 
 jobs:
-  preflight:
-    name: Check trusted candidate and runner policy
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Verify source, freshness and candidate artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LAB_ENABLED: ${{ vars.TODOSPHERE_RESTRICTED_LAB }}
-        run: |
-          set -euo pipefail
-          # Personal repositories cannot provide the workflow-restricted runner group.
-          [[ "$LAB_ENABLED" == enabled ]] &&
-            [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.owner.type + ":" + .default_branch')" == Organization:development ]] ||
-            { echo "::error::The workflow-restricted KinD runner group has not been approved."; exit 1; }
-          bash scripts/load-lab-candidate.sh "$RUNNER_TEMP/todosphere-candidate"
-
   lab:
-    name: Exercise candidate on restricted KinD runner
-    needs: preflight
-    runs-on:
-      group: todosphere-release-lab
-      labels: [self-hosted, linux, x64]
-    concurrency:
-      group: todosphere-local-kind
-      cancel-in-progress: false
+    name: Exercise candidate in disposable KinD
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      packages: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify evidence again after queueing
+      - name: Verify the protected development candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/load-lab-candidate.sh .candidate
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          version: "0.13.9"
+          enable-cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9d38 # v6
+        with:
+          node-version: "24"
       - name: Sync locked test tools
         run: |
           cd backend
           uv sync --locked --python 3.12
           cd ../frontend
           npm ci
+          npx --no-install playwright install --with-deps chromium
+      - name: Provision a disposable KinD cluster
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/provision-release-lab.sh
       - name: Deploy and test exact images
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,7 +91,7 @@ jobs:
           jq -e --slurpfile candidate "$RUNNER_TEMP/todosphere-candidate/release.json" \
             --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
             select(.candidate == $candidate[0] and .result == "passed") |
-            {schema:1, result, candidate, lab, environment:"workflow-restricted-kind",
+            {schema:1, result, candidate, lab, environment:"github-hosted-kind",
              test_run_id:$run, test_run_attempt:$attempt}
           ' "$RUNNER_TEMP/todosphere-lab/result.json" > testing.json
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3

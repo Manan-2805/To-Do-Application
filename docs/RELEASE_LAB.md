@@ -1,39 +1,31 @@
-# Isolated KinD release lab
+# Disposable KinD release lab
 
-The runner must be attached to a GitHub **organization runner group with selected workflow access**. The personal TodoSphere repository does not offer this enforcement. Keep its repository runner list empty. A job condition, a runner label, and a GitHub environment cannot restrict other workflow definitions from requesting a repository runner. An owner-approved organization setup is required before enabling the lab. [GitHub runner group access](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access) · [GitHub Actions security](https://docs.github.com/en/actions/reference/security/secure-use)
+The owner approved GitHub-hosted KinD for the personal repository. Each successful development candidate triggers `KinD Release Testing` on a fresh Ubuntu 24.04 runner. The repository requires no self-hosted runner, runner group, long-lived kubeconfig, registry PAT, or local deployment secret. Keep the development laptop to one container per project. [GitHub runner security](https://docs.github.com/en/actions/reference/security/secure-use) · [KinD](https://kind.sigs.k8s.io/)
 
-## Provisioning
+## Setup and trust
 
-1. Use a dedicated Linux AMD64 VM with the persistent lab cluster and synthetic data. Give the non-root Actions account access to its own Docker daemon and kubeconfig only. Treat Docker access as administrative access to that VM. Keep personal directories, SSH agents, VPNs, host mounts, production credentials, and unrelated services outside it. Restrict ingress to loopback and use outbound access to GitHub, GHCR and the locked package registries.
-2. Install Docker, KinD, kubectl, Helm, jq, OpenSSL, GitHub CLI with `gh attestation verify`, uv, Python 3.12 and Node 24 on the VM. Use the locked project install and provision matching Chromium and its OS dependencies under the runner account. The job reruns `uv sync --locked` and `npm ci`. Set `TODOSPHERE_LAB_BACKUP_DIR` in the runner service environment to an existing private directory owned by that account with mode 0700 and available space. Set an appropriate retention policy for the lab volumes and backup files.
-3. Create `todosphere-ci` with `kind create cluster --name todosphere-ci --config k8s/kind-config.yml`. Provision Traefik and Metrics Server in this dedicated cluster. The earlier rehearsal used Traefik chart 43.0.0 and Metrics Server 0.8.1. Use `k8s/ingress/traefik-values.yml` for the loopback NodePort mapping. A lab with self-signed kubelet certificates can use the Metrics Server insecure kubelet option inside this isolated cluster. Keep GHCR images public for anonymous KinD pulls or provision a registry pull identity scoped to the two images.
-4. Create the `todosphere` namespace. Provision `todosphere-secrets` with PostgreSQL `DB_PASSWORD`, application `DATABASE_URL`, distinct JWT keys and synthetic LocalStack credentials. Provision `todosphere-migration` with the migration `DATABASE_URL`. Use the existing [local configuration examples](../README.md) and separate app and migration roles. Avoid printing or committing credentials. Run `bash scripts/bootstrap-kind.sh kind-todosphere-ci`. Add the explicit lab marker:
-
-   ```sh
-   kubectl --context kind-todosphere-ci -n todosphere create configmap todosphere-release-lab \
-     --from-literal=purpose=isolated-test-only
-   ```
-
-5. Have the organization owner configure runner group `todosphere-release-lab` for this repository and selected workflow **`OWNER/REPO/.github/workflows/local-release-test.yml@refs/heads/development`** only. Register the Linux x64 runner in this group using the organization setup command. Restrict changes to protected development. If selected workflow access cannot be enforced for this repository and plan, leave the runner disconnected and the next switch disabled.
-6. Before enabling, verify that unrelated workflows and a fork PR cannot assign the group. Then set repository Actions variable `TODOSPHERE_RESTRICTED_LAB=enabled`. The hosted preflight also checks organization ownership and `development` as the default branch. A successful fresh candidate should now start the lab job automatically. Use the [CI instructions](../CI_CD.md) for the main gate.
+1. Use `development` as the default branch. Enable GitHub Actions and allow the pinned actions in the three release workflows. The build uses a job-scoped package write token. It links both GHCR packages to the repository so the KinD test job can pull them with `packages: read`. The package visibility can stay private.
+2. Merge a passing development PR. The candidate workflow builds and scans both images then attests a record containing their digests and the exact run attempt. The lab downloads only that attempt's record and verifies its GitHub attestation before provisioning a cluster.
+3. The provisioning script checks the hosted runner environment, installs checksum-verified KinD, kubectl and Helm from their official releases, and creates one loopback-only cluster. It installs Traefik and Metrics Server and provisions synthetic PostgreSQL, Redis and LocalStack resources plus a restricted registry pull identity. The public app image never receives GitHub credentials.
+4. The lab runs with read-only GitHub permissions. A separate hosted signing job checks the lab result and signs a second record binding measurements to both digests. After a successful lab, open the main PR and follow the [release procedure](../CI_CD.md).
+5. The cluster, private backups and short-lived registry token stay on the runner and disappear with its VM. GitHub keeps sanitized workload measurements and aggregate timings for 30 days.
 
 ## What the lab measures
 
-- The readiness probe verifies PostgreSQL, Redis and LocalStack. Rollout and restart checks cover startup, readiness and liveness. With a previous active slot, a loopback client samples the frontend and backend liveness before and through cutover. First activation records zero transition samples because there was no prior route.
-- Chromium runs the complete Playwright suite. The four-user, 45-second load trial requires at least 20 requests, zero failures and p95 at or below 750 ms. The 16-user, 90-second readiness stress trial requires 500 requests, at most 3% request failures, p95 at or below 2 seconds, and at least one additional ready backend replica. It checks resource measurements and Prometheus request and latency metrics over an internal port-forward.
-- Before migration, the job dumps the lab PostgreSQL database to private storage, restores into a randomly named temporary database, and compares the restored schema and task row count. It drops only that temporary database. The previous slot also exercises signup, login and task reads after migration. Dumps exclude LocalStack objects and PostgreSQL roles. A full environment recovery still needs those dependencies.
-- The Actions artifacts include sanitized measurements, availability samples and aggregate Locust timings for diagnosis. The local runner does not have an attestation signing permission. A separate hosted job attests the successful lab result.
+- PostgreSQL, Redis and LocalStack through readiness, startup and restart checks. The cutover script samples frontend and backend liveness when there is a prior route. A fresh cluster starts without a route, so the report will record zero transition samples. This run verifies first activation. A two-release rehearsal with a previous healthy slot is required to measure cutover continuity.
+- A PostgreSQL dump and restore before migration and again after the test workload. Each temporary restore is checked against the source schema and task row count where present. Dumps exclude LocalStack objects and PostgreSQL roles. Recovering a separate long-lived environment would require those dependencies as well.
+- Complete Chromium Playwright tests. The four-user, 45-second Locust workload requires 20 requests, zero failures and p95 at or below 750 ms. The 16-user, 90-second readiness stress requires 500 requests, at most 3% failures, p95 at or below 2 seconds, and an additional ready backend replica. The script checks resources and Prometheus request and latency metrics over an internal port-forward.
+- A failed activation removes the candidate route from a new cluster. When a previous healthy route exists, the shared rollout code restores it and leaves the database schema forward. Fixture tests exercise both an unhealthy standby and a failure after the route switch.
 
 ## Troubleshooting
 
 | Symptom | Action |
 | --- | --- |
-| Hosted preflight rejects runner policy | Leave the runner disconnected until selected-workflow group access is available and verified. |
-| Runner offline or job pending | Bring the isolated VM online or cancel an obsolete run in Actions. GitHub can keep a queued self-hosted job for up to 24 hours. The workflow rejects jobs over 90 minutes old or no longer at the development tip before touching the cluster. A cancelled, missing or skipped lab result blocks main. |
-| Candidate fails after switching | Inspect the Actions job and the journal using `kubectl --context kind-todosphere-ci -n todosphere get configmap todosphere-release-journal -o yaml`. A failed trial restores previous routing. The schema stays forward. |
-| Lost power or force-killed job | Inspect the journal and current ingress, and confirm the original deployment process is gone before removing the named deployment lock. The next guarded run reconciles an interrupted route change before staging a new candidate. |
-| Restore or migration fails | Inspect the dedicated lab PostgreSQL and migration Job. Preserve the backup and failure evidence. A reviewed migration correction or a deliberate lab restore can recover the database. |
-| Tests lack fresh evidence | Rerun the complete hosted candidate after resolving the cause. This creates a new attempt and artifact names. Old evidence cannot qualify the new attempt. |
-| GHCR pull denied | Confirm anonymous package access or install a pull-only package identity in the lab namespace. Verify the digest pair, image platform and port mapping. |
+| Missing or outdated candidate | Check that the hosted candidate completed from the current protected development tip. Rerun the candidate after correcting the failure so it produces fresh evidence for the new attempt. |
+| GHCR pull denied | Check package linkage and grant this repository Actions read access to both packages. Confirm both artifacts identify the images by digest. |
+| Cluster or metrics startup timeout | Open the cluster provisioning log in Actions. Confirm the expected Linux AMD64 runner, chart download and Metrics Server availability. |
+| Browser, load or HPA failure | Open the lab log and inspect the sanitized timing, replica and resource files. An unsuccessful or expired lab attempt blocks main. |
+| Restore or migration fails | Inspect the lab backup or migration step. Correct incompatible migration logic and rerun the candidate. A route rollback leaves migrated data intact. |
+| Need to rehearse blue-green with prior data | Use a separate isolated test machine or a disposable hosted workflow with two releases. Keep the workstation setup unchanged. |
 
-[GitHub Actions queue limits](https://docs.github.com/en/actions/reference/limits)
+A local cluster can still be used for a manual demonstration on a separate machine after both signed records are available. See `scripts/deploy-release.sh` for the explicit context and loopback URL arguments.

@@ -28,7 +28,7 @@ gh() {
     *runs/201/attempts/1*)
       jq -n --arg repo "$repo" --arg sha "$sha" --arg status "$test_status" '
         {head_repository:{full_name:$repo},head_sha:$sha,head_branch:"development",status:"completed",
-         event:"workflow_run",conclusion:$status,path:".github/workflows/local-release-test.yml"}
+         event:"workflow_run",conclusion:$status,path:".github/workflows/release-lab.yml"}
       ' ;;
     *workflows/release-candidate.yml/runs*)
       jq -n --argjson attempt "$expected_attempt" '{workflow_runs:[{id:101,run_attempt:$attempt}]}' ;;
@@ -49,7 +49,7 @@ jq -n --arg repo "$repo" --arg sha "$sha" --arg backend "$backend" --arg fronten
    platform:"linux/amd64",run_id:"101",run_attempt:"1"}
 ' > "$scratch/release.json"
 jq -n --slurpfile release "$scratch/release.json" '{
-  schema:1,candidate:$release[0],result:"passed",environment:"workflow-restricted-kind",
+  schema:1,candidate:$release[0],result:"passed",environment:"github-hosted-kind",
   test_run_id:"201",test_run_attempt:"1",lab:{backend_ready_replica_peak:2}
 }' > "$scratch/testing.json"
 

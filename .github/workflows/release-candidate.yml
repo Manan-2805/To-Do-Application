@@ -36,6 +36,8 @@ jobs:
           set -euo pipefail
           for component in backend frontend; do
             docker buildx build --load --platform linux/amd64 --provenance=false \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --tag "${IMAGE_PREFIX,,}/$component:$TAG" "$component"
           done
           echo "CANDIDATE_BACKEND=${IMAGE_PREFIX,,}/backend:$TAG" >> "$GITHUB_ENV"

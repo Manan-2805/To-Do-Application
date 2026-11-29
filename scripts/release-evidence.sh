@@ -73,10 +73,10 @@ verify_testing() {
   jq -e --slurpfile candidate "$record" --arg run "$run" --arg attempt "$attempt" '
     .schema == 1 and .candidate == $candidate[0] and .test_run_id == $run and
     .test_run_attempt == $attempt and .result == "passed" and
-    .environment == "workflow-restricted-kind" and (.lab | type == "object")
+    .environment == "github-hosted-kind" and (.lab | type == "object")
   ' "$testing" >/dev/null || return 1
-  verify_attempt local-release-test.yml workflow_run "$sha" "$run" "$attempt" || return 1
-  verify_signature "$testing" local-release-test.yml "$sha"
+  verify_attempt release-lab.yml workflow_run "$sha" "$run" "$attempt" || return 1
+  verify_signature "$testing" release-lab.yml "$sha"
 }
 
 latest_ids() {

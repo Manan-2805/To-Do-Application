@@ -2,9 +2,9 @@
 
 ## Scope and repository state
 
-Reviewed the latest published `audit/todosphere-final` at `a4bce2f`, live default `development` at `a60ed06`, and `main` at `976db3a` on 2026-11-29. This change is local to the remediation branch. No protected branch, GitHub setting, package, PR or issue was changed.
+Reviewed the latest published `audit/todosphere-final` at `a4bce2f`, live default `development` at `a60ed06`, and `main` at `976db3a` on 2026-11-29. The initial changes were pushed as `51bc29a` and `dede8de` and opened as [PR #45](https://github.com/Manan-2805/To-Do-Application/pull/45). The owner then selected GitHub-hosted KinD for release qualification.
 
-The development laptop is limited to one container per project, with no disposable local test stacks. Run workflow integration on GitHub-hosted runners and only enable automated KinD verification on a separate isolated testing machine. The disposable node created before this constraint was reiterated was stopped. The existing SheetMind container remained running.
+The development laptop is limited to one container per project, with no disposable local test stacks. The release workflow runs KinD and the integration stack on a disposable GitHub-hosted machine. The disposable node created before this constraint was reiterated was stopped. The existing SheetMind container remained running.
 
 ## Implementation and file inventory
 
@@ -13,7 +13,7 @@ The development laptop is limited to one container per project, with no disposab
 | Issue template and staged formatting, whitespace and secret checks | Added `.github/ISSUE_TEMPLATE/work-item.md` and `scripts/check-staged.sh`. Updated `.pre-commit-config.yaml`. |
 | Hosted PR checks, 90% coverage and shared exact-commit release quality gate | Updated `.github/workflows/pr-check.yml` and removed the redundant `.github/workflows/heavy-test.yml`. Existing development check names were retained. |
 | Scan both images before registry publication and attest the candidate | Updated `.github/workflows/release-candidate.yml`. Added `scripts/publish-candidate.sh`. Updated the local Trivy target in `Makefile` to block high and critical findings. |
-| Restricted runner, lab stage, separate attestation and lightweight main gate | Added `.github/workflows/local-release-test.yml` and `scripts/{load-lab-candidate,verify-main-release,release-evidence}.sh`. Replaced the source-only check in `.github/workflows/protect-main.yml`. |
+| Hosted KinD provisioning, lab stage, separate attestation and lightweight main gate | Added `.github/workflows/release-lab.yml` and `scripts/{provision-release-lab,load-lab-candidate,verify-main-release,release-evidence}.sh`. Replaced the source-only check in `.github/workflows/protect-main.yml`. |
 | Lab workloads, database snapshot/restore and rollback | Added `scripts/check-kind-candidate.sh` and `scripts/check-lab-results.py`. Updated `scripts/{apply-release,deploy-release}.sh` and added startup probes to the four frontend/backend blue and green deployments under `k8s/`. |
 | Validation and maintenance | Added `scripts/tests/{release-evidence,release-rollout}.sh` and `scripts/list-obsolete-candidates.sh`. Updated `.gitignore` for generated lab evidence. Cleanup is a read-only shortlist followed by explicit version review in GHCR. |
 | Docs | Updated `README.md`, `CI_CD.md`, `docs/GIT_AND_CI_REFERENCE.md` and `docs/CHANGELOG_AI.md`. Added `docs/RELEASE_LAB.md` and this report. |
@@ -22,17 +22,18 @@ Application code, locked dependency versions and Dependabot grouping remain as r
 
 ## Release and settings
 
-The flow is issue → manual branch → hosted PR → protected development merge → hosted build, scan, GHCR and candidate attestation → restricted KinD test → hosted result attestation → main evidence gate → manual merge, tag, release and issue closure. The [CI guide](../CI_CD.md) includes the diagram, required settings, notifications, branch synchronization and bootstrap steps. The [runner guide](RELEASE_LAB.md) includes isolation, prerequisites, exact workflow access, queue age limits and recovery.
+The flow is issue → manual branch → hosted PR → protected development merge → hosted build, scan, GHCR and candidate attestation → disposable GitHub-hosted KinD test → hosted result attestation → main evidence gate → manual merge, tag, release and issue closure. The [CI guide](../CI_CD.md) includes the diagram, required settings, notifications, branch synchronization and bootstrap steps. The [lab guide](RELEASE_LAB.md) includes isolation, prerequisites, registry access and recovery.
 
 The live protection API required one approving review on both branches, strict status checks, administrator enforcement, and blocked force pushes and deletions. Development required `Build, Scan and Push` and `Run Heavy Tests`. Main had no required check contexts. Conversation resolution was disabled. GitHub reported zero repository runners. The desired solo rules require zero approvals, required PRs and applicable GitHub Actions checks, resolved conversations and no bypass. Activate those rules after their bootstrap checks are visible and with owner approval.
 
-The current personal repository cannot enforce selected workflow access through an organization runner group. Preflight fails closed until ownership, the default branch and the enablement variable agree with the runner setup. The first main release also needs a reviewed bootstrap because its trusted verifier runs from the current main base. Live GitHub branch-rule behavior, artifact signatures, runner isolation and GHCR publication/promotion still need end-to-end verification. [GitHub runner group policy](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access)
+The first main release needs an independent evaluation of both signed records because its trusted verifier runs from the current main base. Live branch-rule behavior, hosted KinD, artifact signatures and GHCR publication/promotion still need their first end-to-end run. [GitHub-hosted runners](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
 
 ## Verification
 
 | Check | Actual result |
 | --- | --- |
 | `make check` | Exit 0 with tooling access. Ruff, Mypy, Bandit, ESLint, Prettier, TypeScript/build and dependency audits passed. pip-audit and npm audit reported zero known findings on the locked install. |
+| Hosted PR Quality Gate on `dede8de` | Both checks passed for the pushed revision. [GitHub run](https://github.com/Manan-2805/To-Do-Application/actions/runs/46266768023) |
 | `make test` | Exit 0 before the laptop scope correction. 62 backend tests passed in 14.20 s against disposable PostgreSQL and Redis. Backend coverage was 91.75% against the 90% gate. Four frontend tests passed. |
 | `actionlint` 1.7.12, Bash parse checks, `pre-commit validate-config`, Ruff on the lab measurement script and `git diff --check` | Exit 0. |
 | `bash scripts/tests/release-evidence.sh` | Exit 0. Accepted a matching signed-record fixture and rejected nine invalid cases, including stale source, superseded attempt, mismatched images, failed runs and signature failure. The GitHub API and signature response were fixtures. |

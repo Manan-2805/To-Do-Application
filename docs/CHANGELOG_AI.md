@@ -68,3 +68,5 @@
 - Added a workflow-restricted KinD test stage and a hosted signature of successful lab evidence. The main PR gate checks the protected development tip, workflow attempts, signatures and exact image pair.
 - Extended the rollout journal to cover post-switch browser, load and readiness failures and stale candidates. Added startup probes, pre-migration PostgreSQL restore testing, and read-only obsolete-candidate reporting.
 - Added a staged secret scan, issue template, and setup and troubleshooting guidance. Application code and dependency manifests are unchanged.
+
+- Switched the release lab to GitHub-hosted KinD with the owner's approval. The lab provisions a new cluster with synthetic credentials, scoped registry access and the locked test tools. No self-hosted workflow can run on the development laptop.

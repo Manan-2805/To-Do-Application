@@ -159,6 +159,7 @@ verify_switched_release() {
   count=0
   if [[ -f lab-results/availability.txt ]]; then count=$(grep -c '^ok$' lab-results/availability.txt); fi
   python3 scripts/check-lab-results.py "$peak" "$count" || return 1
+  backup_and_restore || return 1
   wait_release "$url" "$sha"
 }
 
