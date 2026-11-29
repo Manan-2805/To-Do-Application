@@ -1,7 +1,15 @@
+import datetime
+
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.exceptions import InvalidCredentialsException, InvalidTokenException
+from src.core.exceptions import (
+    InvalidCredentialsException,
+    InvalidTokenException,
+    RefreshOverlapException,
+)
+from src.models.refresh_token import RefreshToken
 from src.services.auth import AuthService
 
 
@@ -29,7 +37,24 @@ async def test_auth_service_token_rotation_and_reuse(db_session: AsyncSession):
     assert access_token_rot is not None
     assert refresh_token_2 is not None
 
-    # 2. Attempt token reuse (refresh_token_1 should be marked revoked, and revoke all sessions)
+    with pytest.raises(RefreshOverlapException):
+        await auth_service.refresh_session(
+            refresh_token_1, "127.0.0.1", "Rotation Test"
+        )
+    _, other_session, _ = await auth_service.login_user(
+        "token_rotation_u", "Password123!", "127.0.0.1", "Other device"
+    )
+    await db_session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.revoked_at.is_not(None))
+        .values(
+            revoked_at=datetime.datetime.now(datetime.UTC)
+            - datetime.timedelta(seconds=6)
+        )
+    )
+    await db_session.commit()
+
+    # 2. Attempt token reuse (refresh_token_1 should be marked revoked, and revoke the affected family)
     with pytest.raises(InvalidTokenException):
         await auth_service.refresh_session(
             refresh_token=refresh_token_1,
@@ -44,6 +69,10 @@ async def test_auth_service_token_rotation_and_reuse(db_session: AsyncSession):
             ip_address="127.0.0.1",
             user_agent="Rotation Test",
         )
+
+    assert await auth_service.refresh_session(
+        other_session, "127.0.0.1", "Other device"
+    )
 
 
 @pytest.mark.asyncio

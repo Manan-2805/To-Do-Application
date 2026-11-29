@@ -1,6 +1,7 @@
 import datetime
 import logging
 import random
+import time
 import uuid
 
 from locust import HttpUser, between, task
@@ -20,6 +21,7 @@ class TodoSphereLoadTestUser(HttpUser):
         self.password = "Password123!"
         self.task_ids: list[str] = []
         self.authenticated = False
+        self.next_mutation = 0.0
 
         # 1. Signup
         with self.client.post(
@@ -121,8 +123,11 @@ class TodoSphereLoadTestUser(HttpUser):
     @task(2)
     def task_lifecycle(self) -> None:
         """Perform creation, progression, and completion of tasks."""
-        if not self.authenticated:
+        now = time.monotonic()
+        if not self.authenticated or now < self.next_mutation:
             return
+        # Four loopback clients share one IP budget of 30 task edits per minute.
+        self.next_mutation = now + 15
 
         # Create Task (form-data format)
         deadline = (
@@ -189,3 +194,18 @@ class TodoSphereLoadTestUser(HttpUser):
                     )
 
             self.task_ids.pop(0)
+
+
+class TodoSphereReadStressUser(HttpUser):
+    """Exercise readiness through the proxy and its three backing services."""
+
+    @task
+    def check_readiness(self) -> None:
+        with self.client.get("/health/ready", timeout=5, catch_response=True) as result:
+            if result.status_code != 200:
+                result.failure(f"Readiness returned {result.status_code}")
+            elif any(
+                result.json()["data"].get(name) != "healthy"
+                for name in ("postgres", "redis", "storage")
+            ):
+                result.failure("Readiness dependencies degraded")

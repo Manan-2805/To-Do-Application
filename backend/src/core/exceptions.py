@@ -58,3 +58,8 @@ class BadRequestException(TodoSphereException):
 class StorageException(TodoSphereException):
     def __init__(self, message: str):
         super().__init__(message=message, code="STORAGE_ERROR", status_code=500)
+
+
+class RefreshOverlapException(TodoSphereException):
+    def __init__(self) -> None:
+        super().__init__("Session refreshed concurrently", "REFRESH_OVERLAP", 409)

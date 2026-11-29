@@ -1,0 +1,105 @@
+name: KinD Release Testing
+on:
+  workflow_run:
+    workflows: [Hosted Release Candidate]
+    branches: [development]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+
+jobs:
+  lab:
+    name: Exercise candidate in disposable KinD
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      packages: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the protected development candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/load-lab-candidate.sh .candidate
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # v8.2.0
+        with:
+          version: "0.13.9"
+          enable-cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9d38 # v6
+        with:
+          node-version: "24"
+      - name: Sync locked test tools
+        run: |
+          cd backend
+          uv sync --locked --python 3.12
+          cd ../frontend
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+      - name: Provision a disposable KinD cluster
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/provision-release-lab.sh
+      - name: Deploy and test exact images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-kind-candidate.sh .candidate/release.json
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        if: ${{ always() }}
+        with:
+          name: lab-${{ github.run_attempt }}
+          path: |
+            lab-results/result.json
+            lab-results/measurements.json
+            lab-results/availability.txt
+            lab-results/resources.txt
+            lab-results/load_stats.csv
+            lab-results/stress_stats.csv
+          retention-days: 30
+
+  evidence:
+    name: Attest successful lab evidence
+    needs: lab
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Bind the result to the candidate and both image digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/load-lab-candidate.sh "$RUNNER_TEMP/todosphere-candidate"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n "lab-$GITHUB_RUN_ATTEMPT" -D "$RUNNER_TEMP/todosphere-lab"
+          jq -e --slurpfile candidate "$RUNNER_TEMP/todosphere-candidate/release.json" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            select(.candidate == $candidate[0] and .result == "passed") |
+            {schema:1, result, candidate, lab, environment:"github-hosted-kind",
+             test_run_id:$run, test_run_attempt:$attempt}
+          ' "$RUNNER_TEMP/todosphere-lab/result.json" > testing.json
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: testing.json
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: tested-${{ github.run_attempt }}
+          path: testing.json
+          if-no-files-found: error
+          retention-days: 30

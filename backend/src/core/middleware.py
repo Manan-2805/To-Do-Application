@@ -1,8 +1,13 @@
 import logging
+import re
 import time
 import uuid
 from typing import Any
 
+from starlette.responses import JSONResponse
+from starlette.types import Message
+
+from src.core.config import settings
 from src.core.logging_conf import correlation_id_ctx, user_id_ctx
 
 
@@ -25,7 +30,9 @@ class ConsolidatedMiddleware:
         # Extract or generate correlation ID
         headers_dict = dict(scope.get("headers", []))
         corr_id_bytes = headers_dict.get(b"x-correlation-id")
-        corr_id = corr_id_bytes.decode("utf-8") if corr_id_bytes else str(uuid.uuid4())
+        corr_id = str(uuid.uuid4())
+        if corr_id_bytes and re.fullmatch(rb"[A-Za-z0-9._-]{1,64}", corr_id_bytes):
+            corr_id = corr_id_bytes.decode("ascii")
 
         # Set context variables
         correlation_token = correlation_id_ctx.set(corr_id)
@@ -33,7 +40,7 @@ class ConsolidatedMiddleware:
 
         status_code = [500]  # default fallback if not intercepted
 
-        async def send_wrapper(message: dict[str, Any]) -> None:
+        async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 status_code[0] = message.get("status", 200)
                 headers_list = message.setdefault("headers", [])
@@ -41,6 +48,10 @@ class ConsolidatedMiddleware:
                 # Consolidate header injections
                 security_headers = [
                     (b"x-correlation-id", corr_id.encode("utf-8")),
+                    (
+                        b"x-todosphere-backend-release",
+                        settings.RELEASE_ID.encode("ascii"),
+                    ),
                     (b"x-content-type-options", b"nosniff"),
                     (b"x-frame-options", b"DENY"),
                     (b"referrer-policy", b"strict-origin-when-cross-origin"),
@@ -57,6 +68,38 @@ class ConsolidatedMiddleware:
             await send(message)
 
         try:
+            origin = headers_dict.get(b"origin", b"").decode("latin-1")
+            host = headers_dict.get(b"host", b"").decode("latin-1")
+            local_origin = (
+                settings.APP_ENV == "local"
+                and host.split(":", 1)[0] in {"localhost", "127.0.0.1"}
+                and origin == f"http://{host}"
+            )
+            mutation = scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}
+            if mutation and (
+                (origin and origin not in settings.CORS_ORIGINS and not local_origin)
+                or (
+                    not origin
+                    and (
+                        settings.APP_ENV == "public"
+                        or b"sec-fetch-site" in headers_dict
+                    )
+                )
+            ):
+                response = JSONResponse(
+                    {
+                        "success": False,
+                        "data": None,
+                        "error": {
+                            "code": "FORBIDDEN_ORIGIN",
+                            "message": "Request origin is not allowed.",
+                        },
+                        "correlation_id": corr_id,
+                    },
+                    status_code=403,
+                )
+                await response(scope, receive, send_wrapper)
+                return
             await self.app(scope, receive, send_wrapper)
             duration = (time.perf_counter() - start_time) * 1000
 
@@ -85,8 +128,10 @@ class ConsolidatedMiddleware:
             client_ip = client[0] if client else "unknown"
 
             logger.error(
-                f"HTTP {method} {path} failed: {e!s}",
-                exc_info=True,
+                "HTTP %s %s failed (%s)",
+                method,
+                path,
+                type(e).__name__,
                 extra={
                     "extra_fields": {
                         "method": method,
@@ -96,7 +141,7 @@ class ConsolidatedMiddleware:
                     }
                 },
             )
-            raise e
+            raise
         finally:
             correlation_id_ctx.reset(correlation_token)
             user_id_ctx.reset(user_token)

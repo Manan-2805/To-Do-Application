@@ -8,7 +8,6 @@ metadata:
     slot: blue
     app.kubernetes.io/part-of: todosphere
 spec:
-  replicas: 2
   selector:
     matchLabels:
       app: todosphere-frontend
@@ -24,14 +23,25 @@ spec:
         app: todosphere-frontend
         slot: blue
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10
       containers:
         - name: frontend
-          image: ghcr.io/manan-2805/to-do-application/frontend:latest
+          image: todosphere-frontend:unconfigured
           imagePullPolicy: IfNotPresent
+          env:
+            - name: BACKEND_UPSTREAM
+              value: todosphere-backend-blue:8000
           ports:
             - containerPort: 8080
               name: http
+          startupProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /

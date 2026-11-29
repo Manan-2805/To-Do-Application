@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Calendar,
@@ -16,10 +16,13 @@ import {
 import { deleteTask, downloadExport, getTasks, updateTask } from "../api/tasks";
 import type { Task, TaskStatus } from "../api/tasks";
 import TaskModal from "../components/TaskModal";
+import { createDateTimeFormatter } from "../utils/displayTime";
+import type { DisplaySettings } from "../utils/displayTime";
 
 const LIMIT = 10;
 
-export const Tasks: React.FC = () => {
+export const Tasks: React.FC<{ display: DisplaySettings }> = ({ display }) => {
+  const formatDateTime = useMemo(() => createDateTimeFormatter(display), [display]);
   const [listState, setListState] = useState<{
     tasks: Task[];
     totalCount: number;
@@ -35,6 +38,8 @@ export const Tasks: React.FC = () => {
   });
 
   // Queries
+  const [actionError, setActionError] = useState("");
+  const [busyTask, setBusyTask] = useState<string>();
   const [searchQuery, setSearchQuery] = useState<string>("");
   const debouncedSearchQueryRef = useRef<string>("");
 
@@ -86,7 +91,10 @@ export const Tasks: React.FC = () => {
             ...prev,
             tasks: result.tasks,
             totalCount: result.total_count,
+            error: null,
           }));
+          const lastPage = Math.max(1, Math.ceil(result.total_count / LIMIT));
+          if (page > lastPage) setQuery((prev) => ({ ...prev, page: lastPage }));
         }
       } catch (err: unknown) {
         if (active) {
@@ -123,10 +131,10 @@ export const Tasks: React.FC = () => {
   const handleExport = async (type: "pdf" | "excel") => {
     setListState((prev) => ({ ...prev, exporting: type }));
     try {
-      await downloadExport(type);
+      await downloadExport(type, display);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : "Export failed.";
-      alert(errorMsg);
+      setActionError(errorMsg);
     } finally {
       setListState((prev) => ({ ...prev, exporting: null }));
     }
@@ -162,19 +170,19 @@ export const Tasks: React.FC = () => {
   };
 
   const handleCompleteTask = async (task: Task) => {
+    if (busyTask) return;
+    setBusyTask(task.id);
+    setActionError("");
     try {
-      if (task.status === "Pending" || task.status === "Missed") {
-        const progressData = new FormData();
-        progressData.append("status", "In Progress");
-        await updateTask(task.id, progressData);
-      }
       const doneData = new FormData();
       doneData.append("status", "Done");
       await updateTask(task.id, doneData);
       setQuery((prev) => ({ ...prev, refreshTrigger: prev.refreshTrigger + 1 }));
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : "Failed to update task.";
-      alert(errorMsg);
+      setActionError(errorMsg);
+    } finally {
+      setBusyTask(undefined);
     }
   };
 
@@ -185,7 +193,7 @@ export const Tasks: React.FC = () => {
       setQuery((prev) => ({ ...prev, refreshTrigger: prev.refreshTrigger + 1 }));
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : "Failed to delete task.";
-      alert(errorMsg);
+      setActionError(errorMsg);
     }
   };
 
@@ -212,6 +220,7 @@ export const Tasks: React.FC = () => {
         </button>
       </div>
 
+      {actionError && <p role="alert">{actionError}</p>}
       {/* Query Filters & Search */}
       <div className="card filters-bar" style={{ padding: "1rem" }}>
         <div className="search-input-wrapper">
@@ -228,6 +237,7 @@ export const Tasks: React.FC = () => {
 
         <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center" }}>
           <select
+            aria-label="Filter by status"
             className="input-field"
             style={{ width: "160px" }}
             value={statusFilter}
@@ -298,40 +308,41 @@ export const Tasks: React.FC = () => {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ cursor: "pointer" }} onClick={() => handleSort("task_name")}>
-                  Task Name{" "}
-                  {sortBy === "task_name" &&
-                    (sortOrder === "asc" ? (
-                      <ChevronUp size={12} style={{ display: "inline" }} />
-                    ) : (
-                      <ChevronDown size={12} style={{ display: "inline" }} />
-                    ))}
-                </th>
-                <th>Description</th>
-                <th
-                  style={{ cursor: "pointer", width: "130px" }}
-                  onClick={() => handleSort("status")}
-                >
-                  Status{" "}
-                  {sortBy === "status" &&
-                    (sortOrder === "asc" ? (
-                      <ChevronUp size={12} style={{ display: "inline" }} />
-                    ) : (
-                      <ChevronDown size={12} style={{ display: "inline" }} />
-                    ))}
-                </th>
-                <th
-                  style={{ cursor: "pointer", width: "160px" }}
-                  onClick={() => handleSort("expected_end_time")}
-                >
-                  Deadline{" "}
-                  {sortBy === "expected_end_time" &&
-                    (sortOrder === "asc" ? (
-                      <ChevronUp size={12} style={{ display: "inline" }} />
-                    ) : (
-                      <ChevronDown size={12} style={{ display: "inline" }} />
-                    ))}
-                </th>
+                {[
+                  { field: "task_name", label: "Task name" },
+                  { field: "description", label: "Description" },
+                  { field: "status", label: "Status" },
+                  { field: "expected_end_time", label: "Deadline" },
+                ].map(({ field, label }) =>
+                  field === "description" ? (
+                    <th key={field}>{label}</th>
+                  ) : (
+                    <th
+                      key={field}
+                      aria-sort={
+                        sortBy === field
+                          ? sortOrder === "asc"
+                            ? "ascending"
+                            : "descending"
+                          : "none"
+                      }
+                    >
+                      <button
+                        className="sort-button"
+                        type="button"
+                        onClick={() => handleSort(field)}
+                      >
+                        {label}
+                        {sortBy === field &&
+                          (sortOrder === "asc" ? (
+                            <ChevronUp size={12} />
+                          ) : (
+                            <ChevronDown size={12} />
+                          ))}
+                      </button>
+                    </th>
+                  )
+                )}
                 <th style={{ width: "110px" }}>Duration</th>
                 <th style={{ width: "100px" }}>File</th>
                 <th style={{ width: "140px", textAlign: "right" }}>Actions</th>
@@ -366,6 +377,9 @@ export const Tasks: React.FC = () => {
                     >
                       {task.status}
                     </span>
+                    {task.status === "Done" && task.completed_late !== null && (
+                      <small> {task.completed_late ? "Late" : "On time"}</small>
+                    )}
                   </td>
                   <td>
                     <span
@@ -377,11 +391,9 @@ export const Tasks: React.FC = () => {
                       }}
                     >
                       <Calendar size={14} style={{ color: "var(--text-secondary)" }} />
-                      {new Date(task.expected_end_time).toLocaleDateString()}{" "}
-                      {new Date(task.expected_end_time).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      <time dateTime={task.expected_end_time}>
+                        {formatDateTime(task.expected_end_time)}
+                      </time>
                     </span>
                   </td>
                   <td style={{ fontSize: "0.85rem" }}>
@@ -390,10 +402,16 @@ export const Tasks: React.FC = () => {
                       : "-"}
                   </td>
                   <td>
-                    {task.attachment_path ? (
-                      <span title="File Attached" style={{ color: "var(--accent-color)" }}>
-                        <Paperclip size={16} />
-                      </span>
+                    {task.has_attachment ? (
+                      <a
+                        className="btn btn-secondary attachment-link"
+                        aria-label="Open attachment in new tab"
+                        href={`/tasks/${task.id}/attachment`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Paperclip size={16} aria-hidden="true" />
+                      </a>
                     ) : (
                       "-"
                     )}
@@ -404,6 +422,7 @@ export const Tasks: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleCompleteTask(task)}
+                          disabled={busyTask !== undefined}
                           className="btn btn-secondary"
                           style={{ padding: "0.35rem", borderRadius: "6px" }}
                           title="Mark Complete"
@@ -478,6 +497,7 @@ export const Tasks: React.FC = () => {
         <TaskModal
           mode={modalConfig.mode}
           activeTask={modalConfig.activeTask}
+          formatDateTime={formatDateTime}
           onClose={() => setModalConfig((prev) => ({ ...prev, show: false }))}
           onSuccess={() => {
             setModalConfig((prev) => ({ ...prev, show: false }));

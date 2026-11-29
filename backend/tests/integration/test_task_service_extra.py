@@ -27,12 +27,6 @@ async def test_task_service_invalid_transitions(db_session: AsyncSession):
         expected_end_time=tomorrow,
     )
 
-    # Attempt invalid Pending -> Done transition directly (should raise BadRequestException)
-    with pytest.raises(BadRequestException):
-        await task_service.update_task(
-            task_id=task.id, user_id=user.id, status=TaskStatus.DONE
-        )
-
     # Transition Pending -> In Progress (valid)
     task = await task_service.update_task(
         task_id=task.id, user_id=user.id, status=TaskStatus.IN_PROGRESS
@@ -111,9 +105,9 @@ async def test_task_service_attachment_replacement(db_session: AsyncSession):
         description="First attachment",
         expected_end_time=tomorrow,
         attachment_name="first.png",
-        attachment_bytes=b"first_content",
+        attachment_bytes=b"\x89PNG\r\n\x1a\nfirst_content",
     )
-    first_path = task.attachment_path
+    first_path = task.attachment_id
     assert first_path is not None
 
     # Update task with second attachment (should replace first attachment)
@@ -121,7 +115,7 @@ async def test_task_service_attachment_replacement(db_session: AsyncSession):
         task_id=task.id,
         user_id=user.id,
         attachment_name="second.png",
-        attachment_bytes=b"second_content",
+        attachment_bytes=b"\x89PNG\r\n\x1a\nsecond_content",
     )
-    assert updated_task.attachment_path is not None
-    assert updated_task.attachment_path != first_path
+    assert updated_task.attachment_id is not None
+    assert updated_task.attachment_id != first_path

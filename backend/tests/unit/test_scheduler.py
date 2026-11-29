@@ -14,6 +14,7 @@ async def test_scheduler_run_success():
     mock_task.id = "test-task-id"
     mock_task.user_id = "test-user-id"
     mock_task.status = TaskStatus.PENDING
+    mock_task.version = 1
 
     mock_session = AsyncMock()
     mock_task_repo = AsyncMock()
@@ -34,6 +35,7 @@ async def test_scheduler_run_success():
         patch("src.services.scheduler.SessionLocal", mock_session_local),
         patch("src.services.scheduler.TaskRepository", return_value=mock_task_repo),
         patch("src.services.scheduler.asyncio.sleep", side_effect=mock_sleep),
+        patch("src.services.scheduler.cleanup_attachments", new_callable=AsyncMock),
         patch("src.services.scheduler.AuditService") as mock_audit_service_class,
     ):
         mock_audit = AsyncMock()
@@ -45,7 +47,7 @@ async def test_scheduler_run_success():
         mock_task_repo.get_expired_active_tasks.assert_called_once()
         assert mock_task.status == TaskStatus.MISSED
         mock_audit.log_action.assert_called_once()
-        mock_session.commit.assert_called_once()
+        assert mock_session.commit.await_count == 2
 
 
 @pytest.mark.asyncio

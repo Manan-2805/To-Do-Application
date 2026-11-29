@@ -1,6 +1,13 @@
-import React from "react";
+import React, { useState } from "react";
 
-import { CheckSquare, ClipboardList, LayoutDashboard, ListTodo, LogOut } from "lucide-react";
+import {
+  CheckSquare,
+  ClipboardList,
+  LayoutDashboard,
+  ListTodo,
+  LogOut,
+  Settings,
+} from "lucide-react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 
 import { logout } from "../api/auth";
@@ -13,12 +20,15 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({ username, onLogout }) => {
   const navigate = useNavigate();
+  const [logoutError, setLogoutError] = useState("");
 
   const handleLogout = async () => {
+    setLogoutError("");
     try {
       await logout();
     } catch {
-      // Fail silently
+      setLogoutError("Sign-out failed. Please retry.");
+      return;
     }
     onLogout();
     navigate("/login");
@@ -31,38 +41,43 @@ export const Header: React.FC<HeaderProps> = ({ username, onLogout }) => {
         <span>TodoSphere</span>
       </Link>
 
-      <nav style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+      <nav aria-label="Main navigation" className="app-navigation">
         <NavLink
           to="/dashboard"
           className={({ isActive }) => `btn ${isActive ? "btn-primary" : "btn-secondary"}`}
-          style={{ padding: "0.5rem 1rem", fontSize: "0.875rem" }}
         >
           <LayoutDashboard size={16} />
-          <span style={{ marginLeft: "0.25rem" }}>Dashboard</span>
+          <span>Dashboard</span>
         </NavLink>
 
         <NavLink
           to="/tasks"
           className={({ isActive }) => `btn ${isActive ? "btn-primary" : "btn-secondary"}`}
-          style={{ padding: "0.5rem 1rem", fontSize: "0.875rem" }}
         >
           <ListTodo size={16} />
-          <span style={{ marginLeft: "0.25rem" }}>Tasks</span>
+          <span>Tasks</span>
         </NavLink>
 
         <NavLink
           to="/audit"
           className={({ isActive }) => `btn ${isActive ? "btn-primary" : "btn-secondary"}`}
-          style={{ padding: "0.5rem 1rem", fontSize: "0.875rem" }}
         >
           <ClipboardList size={16} />
-          <span style={{ marginLeft: "0.25rem" }}>Audits</span>
+          <span>Audits</span>
+        </NavLink>
+        <NavLink
+          to="/settings"
+          className={({ isActive }) => `btn ${isActive ? "btn-primary" : "btn-secondary"}`}
+        >
+          <Settings size={16} />
+          <span>Settings</span>
         </NavLink>
       </nav>
+      {logoutError && <span role="alert">{logoutError}</span>}
 
-      <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+      <div className="header-actions">
         {username && (
-          <span style={{ fontSize: "0.875rem", fontWeight: 500, color: "var(--text-secondary)" }}>
+          <span className="header-user">
             Hi, <strong>{username}</strong>
           </span>
         )}

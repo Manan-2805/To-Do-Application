@@ -8,7 +8,6 @@ metadata:
     slot: blue
     app.kubernetes.io/part-of: todosphere
 spec:
-  replicas: 2
   selector:
     matchLabels:
       app: todosphere-backend
@@ -24,10 +23,11 @@ spec:
         app: todosphere-backend
         slot: blue
     spec:
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       containers:
         - name: backend
-          image: ghcr.io/manan-2805/to-do-application/backend:latest
+          image: todosphere-backend:unconfigured
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
@@ -37,6 +37,13 @@ spec:
                 name: todosphere-config
             - secretRef:
                 name: todosphere-secrets
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /health/live

@@ -1,101 +1,99 @@
-import asyncio
-import contextlib
-import os
-import urllib.parse
-from collections.abc import AsyncGenerator
+"""Strict isolation between pytest and developer database configuration."""
 
-import pytest
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+from collections.abc import AsyncGenerator
+from pathlib import Path
+
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 
-# Set TESTING env var before importing src models/main
-os.environ["TESTING"] = "True"
-
-from src.core.config import settings
-from src.database import get_db
-from src.dependencies.database import get_db_session
-from src.main import app
-from src.models.base import Base
-
-
-parsed_url = urllib.parse.urlparse(settings.DATABASE_URL)
-TEST_DATABASE_URL = parsed_url._replace(path=parsed_url.path + "_test").geturl()
-
-test_engine = create_async_engine(
-    TEST_DATABASE_URL, echo=False, future=True, poolclass=NullPool
-)
-
-TestSessionLocal = async_sessionmaker(
-    bind=test_engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-    autocommit=False,
-    autoflush=False,
+uploads = tempfile.TemporaryDirectory(prefix="todosphere-pytest-")
+os.environ.update(
+    APP_ENV="test",
+    DATABASE_URL="postgresql+asyncpg://unused@127.0.0.1:1/unused",
+    JWT_ACCESS_SECRET=secrets.token_urlsafe(48),
+    JWT_REFRESH_SECRET=secrets.token_urlsafe(48),
+    REDIS_URL=os.environ.get("TODOSPHERE_TEST_REDIS_URL", "redis://127.0.0.1:1/0"),
+    STORAGE_PROVIDER="local",
+    UPLOAD_DIR=uploads.name,
 )
 
 
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create a session-scoped event loop."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
+def test_database_config() -> tuple[str, str]:
+    run_id = os.environ.get("TODOSPHERE_TEST_RUN_ID", "")
+    dsn = os.environ.get("TODOSPHERE_TEST_DB_URL", "")
+    if not re.fullmatch(r"[a-f0-9]{32}", run_id):
+        raise RuntimeError("Run PostgreSQL integration via scripts/test_backend.py.")
+    url = make_url(dsn)
+    if (
+        url.drivername != "postgresql+asyncpg"
+        or url.host != "127.0.0.1"
+        or not url.port
+        or url.database != f"todosphere_test_{run_id}"
+        or url.query
+    ):
+        raise RuntimeError("Refusing database outside the disposable test harness.")
+    return dsn, run_id
 
 
-@pytest_asyncio.fixture(scope="session", autouse=True)
-async def prepare_database():
-    """Build test tables and clean up on test completion."""
-    # Ensure test database exists
-    base_db_url, _ = settings.DATABASE_URL.rsplit("/", 1)
-    postgres_url = f"{base_db_url}/postgres"
-
-    parsed_test_url = urllib.parse.urlparse(TEST_DATABASE_URL)
-    test_db_name = parsed_test_url.path.lstrip("/")
-
-    temp_engine = create_async_engine(postgres_url, isolation_level="AUTOCOMMIT")
-    async with temp_engine.connect() as conn:
-        with contextlib.suppress(Exception):
-            await conn.execute(text(f'CREATE DATABASE "{test_db_name}"'))
-    await temp_engine.dispose()
-
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
-    yield
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await test_engine.dispose()
+@pytest_asyncio.fixture(scope="session")
+async def session_factory():
+    dsn, run_id = test_database_config()
+    engine = create_async_engine(dsn, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            identity = await conn.scalar(
+                text("SELECT run_id FROM test_harness_identity")
+            )
+            if identity != run_id:
+                raise RuntimeError("Disposable database identity failed verification.")
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "DATABASE_URL": dsn},
+            check=True,
+        )
+        yield async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    finally:
+        await engine.dispose()
 
 
 @pytest_asyncio.fixture
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
-    """Provide an isolated database transaction per test run."""
-    async with TestSessionLocal() as session:
+async def db_session(session_factory) -> AsyncGenerator[AsyncSession, None]:
+    async with session_factory() as session:
+        # Cascades to sessions, tasks and audit records according to the migrated schema.
+        await session.execute(
+            text("TRUNCATE TABLE users, audit_logs, attachments CASCADE")
+        )
+        await session.commit()
         yield session
-        await session.rollback()
 
 
-@pytest.fixture(autouse=True)
-def override_db_dependency(db_session: AsyncSession):
-    """Register FastAPI overrides for dependencies."""
+@pytest_asyncio.fixture
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    from src.database import get_db
+    from src.dependencies.database import get_db_session
+    from src.main import app
 
-    async def _get_test_db():
+    async def override_session():
         yield db_session
 
-    app.dependency_overrides[get_db_session] = _get_test_db
-    app.dependency_overrides[get_db] = _get_test_db
-    yield
-    app.dependency_overrides.clear()
-
-
-@pytest_asyncio.fixture
-async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:  # noqa: ARG001
-    """Supply async HTTPX client for testing FastAPI routers."""
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as ac:
-        yield ac
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_db] = override_session
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            yield ac
+    finally:
+        app.dependency_overrides.clear()

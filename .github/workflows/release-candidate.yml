@@ -1,0 +1,71 @@
+name: Hosted Release Candidate
+on:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-candidate-development
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    uses: ./.github/workflows/pr-check.yml
+  candidate:
+    needs: quality
+    name: Scan and publish candidate images
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      IMAGE_PREFIX: ghcr.io/${{ github.repository }}
+      TAG: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+      - name: Build both candidate images without publishing
+        run: |
+          set -euo pipefail
+          for component in backend frontend; do
+            docker buildx build --load --platform linux/amd64 --provenance=false \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "${IMAGE_PREFIX,,}/$component:$TAG" "$component"
+          done
+          echo "CANDIDATE_BACKEND=${IMAGE_PREFIX,,}/backend:$TAG" >> "$GITHUB_ENV"
+          echo "CANDIDATE_FRONTEND=${IMAGE_PREFIX,,}/frontend:$TAG" >> "$GITHUB_ENV"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+        with:
+          image-ref: ${{ env.CANDIDATE_BACKEND }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+        with:
+          image-ref: ${{ env.CANDIDATE_FRONTEND }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Publish the scanned images and write their digest record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/publish-candidate.sh
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: release.json
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: release.json
+          retention-days: 30
+          if-no-files-found: error
