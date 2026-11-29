@@ -34,7 +34,7 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9d38 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24"
       - name: Sync locked test tools

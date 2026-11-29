@@ -70,3 +70,4 @@
 - Added a staged secret scan, issue template, and setup and troubleshooting guidance. Application code and dependency manifests are unchanged.
 
 - Switched the release lab to GitHub-hosted KinD with the owner's approval. The lab provisions a new cluster with synthetic credentials, scoped registry access and the locked test tools. No self-hosted workflow can run on the development laptop.
+- Corrected the lab's Node setup action pin to match the passing PR workflow after the first hosted candidate published both images and the lab failed during action resolution.
