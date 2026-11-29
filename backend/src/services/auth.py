@@ -77,6 +77,13 @@ class AuthService:
         if not user or not await verify_password_async(password, user.hashed_password):
             raise InvalidCredentialsException()
 
+        access, refresh = await self.start_session(user, ip_address, user_agent)
+        return access, refresh, user
+
+    async def start_session(
+        self, user: User, ip_address: str, user_agent: str
+    ) -> tuple[str, str]:
+        """Create a session for an authenticated or newly registered user."""
         # Generate tokens
         access_token = create_access_token(subject=str(user.id))
         refresh_token = create_refresh_token(subject=str(user.id))
@@ -109,7 +116,7 @@ class AuthService:
         )
 
         await self.session.commit()
-        return access_token, refresh_token, user
+        return access_token, refresh_token
 
     async def _lock_session(self, token: str) -> tuple[RefreshFamily, RefreshToken]:
         try:

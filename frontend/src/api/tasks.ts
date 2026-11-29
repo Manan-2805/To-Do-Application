@@ -1,4 +1,5 @@
-import client from "./client";
+import type { DisplaySettings } from "../utils/displayTime";
+import client, { BASE_URL } from "./client";
 
 export type TaskStatus = "Pending" | "In Progress" | "Done" | "Missed";
 
@@ -66,8 +67,16 @@ export const getStats = (): Promise<DashboardStats> => {
   return client.get<DashboardStats>("/tasks/stats");
 };
 
-export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
-  const blob = await client.download(`/tasks/export/${type}`);
+export const downloadExport = async (
+  type: "pdf" | "excel",
+  display: DisplaySettings
+): Promise<void> => {
+  const params = new URLSearchParams({
+    time_zone: display.timeZone,
+    date_format: display.dateFormat,
+    time_format: display.timeFormat,
+  });
+  const blob = await client.download(`/tasks/export/${type}?${params}`);
   const downloadUrl = window.URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = downloadUrl;
@@ -79,6 +88,9 @@ export const downloadExport = async (type: "pdf" | "excel"): Promise<void> => {
 };
 
 export const getAttachment = (taskId: string) => client.download(`/tasks/${taskId}/attachment`);
+
+export const inlineAttachmentUrl = (taskId: string) =>
+  `${BASE_URL}/tasks/${encodeURIComponent(taskId)}/attachment?inline=true`;
 
 export const removeAttachment = (taskId: string) =>
   client.delete<void>(`/tasks/${taskId}/attachment`);

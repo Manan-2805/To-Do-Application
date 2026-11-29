@@ -4,15 +4,30 @@ import { X } from "lucide-react";
 
 import { createTask, getAttachment, removeAttachment, updateTask } from "../api/tasks";
 import type { Task, TaskStatus } from "../api/tasks";
+import { deviceTimeZone, minimumDeadline, toLocalDateTimeInput } from "../utils/displayTime";
 
 interface TaskModalProps {
   mode: "create" | "edit";
   activeTask: Task | null;
+  formatDateTime: (value: string) => string;
   onClose: () => void;
   onSuccess: () => void;
 }
 
-export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose, onSuccess }) => {
+const statusOptions: Record<TaskStatus, TaskStatus[]> = {
+  Pending: ["Pending", "In Progress", "Done"],
+  "In Progress": ["In Progress", "Done"],
+  Missed: ["Missed", "In Progress", "Done"],
+  Done: ["Done"],
+};
+
+export const TaskModal: React.FC<TaskModalProps> = ({
+  mode,
+  activeTask,
+  formatDateTime,
+  onClose,
+  onSuccess,
+}) => {
   const [formState, setFormState] = useState<{
     taskName: string;
     description: string;
@@ -23,14 +38,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
   }>(() => {
     let initialEndTime: string;
     if (activeTask) {
-      const dateStr = new Date(activeTask.expected_end_time);
-      dateStr.setMinutes(dateStr.getMinutes() - dateStr.getTimezoneOffset());
-      initialEndTime = dateStr.toISOString().slice(0, 16);
+      initialEndTime = toLocalDateTimeInput(new Date(activeTask.expected_end_time));
     } else {
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
-      tomorrow.setMinutes(tomorrow.getMinutes() - tomorrow.getTimezoneOffset());
-      initialEndTime = tomorrow.toISOString().slice(0, 16);
+      initialEndTime = toLocalDateTimeInput(tomorrow);
     }
 
     return {
@@ -43,14 +55,46 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
     };
   });
 
-  const { taskName, description, expectedEndTime, taskStatus, formError, formSubmitting } =
-    formState;
+  const {
+    taskName,
+    description,
+    expectedEndTime,
+    taskStatus: selectedStatus,
+    formError,
+    formSubmitting,
+  } = formState;
 
-  const originalDisplayDeadline = useRef(expectedEndTime);
+  const [now, setNow] = useState(Date.now);
+  const earliestDeadline = minimumDeadline(now);
+  const originalDeadline = activeTask
+    ? toLocalDateTimeInput(new Date(activeTask.expected_end_time))
+    : null;
+  const previousStatus =
+    activeTask &&
+    (activeTask.status === "Pending" || activeTask.status === "In Progress") &&
+    Date.parse(activeTask.expected_end_time) <= now
+      ? "Missed"
+      : activeTask?.status;
+  const taskStatus =
+    previousStatus && !statusOptions[previousStatus].includes(selectedStatus)
+      ? previousStatus
+      : selectedStatus;
+  const canEditDeadline = taskStatus !== "Done";
+  const requiresDeadline =
+    mode === "create" || (previousStatus === "Missed" && taskStatus === "In Progress");
+  const previousDeadlineUnavailable =
+    originalDeadline !== null && originalDeadline < earliestDeadline;
+  const deadlineInput =
+    previousDeadlineUnavailable && expectedEndTime === originalDeadline ? "" : expectedEndTime;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [previewType, setPreviewType] = useState<string>();
   const [attachmentBusy, setAttachmentBusy] = useState(false);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -142,7 +186,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
       setFormState((prev) => ({ ...prev, formError: "Task name is required." }));
       return;
     }
-    if (!expectedEndTime) {
+    if (requiresDeadline && !deadlineInput) {
       setFormState((prev) => ({ ...prev, formError: "Deadline is required." }));
       return;
     }
@@ -150,8 +194,13 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
     const formData = new FormData();
     formData.append("task_name", taskName.trim());
     formData.append("description", description.trim());
-    if (mode === "create" || expectedEndTime !== originalDisplayDeadline.current) {
-      formData.append("expected_end_time", new Date(expectedEndTime).toISOString());
+    if (canEditDeadline && deadlineInput && deadlineInput !== originalDeadline) {
+      const deadline = new Date(deadlineInput);
+      if (!(deadline.getTime() > Date.now()) || toLocalDateTimeInput(deadline) !== deadlineInput) {
+        setFormState((prev) => ({ ...prev, formError: "Choose a valid future deadline." }));
+        return;
+      }
+      formData.append("expected_end_time", deadline.toISOString());
     }
     if (attachmentFileRef.current) {
       formData.append("attachment", attachmentFileRef.current);
@@ -162,7 +211,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
       if (mode === "create") {
         await createTask(formData);
       } else if (mode === "edit" && activeTask) {
-        formData.append("status", taskStatus);
+        if (taskStatus !== previousStatus) formData.append("status", taskStatus);
         formData.set("version", String(activeTask.version));
         if (!description.trim()) formData.set("clear_description", "true");
         await updateTask(activeTask.id, formData);
@@ -247,20 +296,49 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
           />
         </div>
 
-        <div className="form-group">
-          <label className="form-label" htmlFor="expectedEndTime">
-            Deadline
-          </label>
-          <input
-            id="expectedEndTime"
-            type="datetime-local"
-            className="input-field"
-            value={expectedEndTime}
-            onChange={(e) => setFormState((prev) => ({ ...prev, expectedEndTime: e.target.value }))}
-            disabled={formSubmitting || activeTask?.status === "Done"}
-            required
-          />
-        </div>
+        {canEditDeadline ? (
+          <div className="form-group">
+            <label className="form-label" htmlFor="expectedEndTime">
+              Deadline
+            </label>
+            <input
+              id="expectedEndTime"
+              type="datetime-local"
+              className="input-field"
+              aria-describedby="deadline-time-zone"
+              min={earliestDeadline}
+              value={deadlineInput}
+              onChange={(e) =>
+                setFormState((prev) => ({ ...prev, expectedEndTime: e.target.value }))
+              }
+              onFocus={() => setNow(Date.now())}
+              disabled={formSubmitting}
+              required={requiresDeadline}
+            />
+            <p className="field-hint" id="deadline-time-zone">
+              Device time zone: {deviceTimeZone.replaceAll("_", " ")}.
+              {activeTask && previousDeadlineUnavailable && (
+                <>
+                  {" "}
+                  Current deadline:{" "}
+                  <time dateTime={activeTask.expected_end_time}>
+                    {formatDateTime(activeTask.expected_end_time)}
+                  </time>
+                  .
+                </>
+              )}
+            </p>
+          </div>
+        ) : (
+          activeTask && (
+            <p className="form-group">
+              <span className="form-label">Deadline</span>
+              <time dateTime={activeTask.expected_end_time}>
+                {formatDateTime(activeTask.expected_end_time)}
+              </time>
+            </p>
+          )
+        )}
 
         {mode === "edit" && activeTask && activeTask.status !== "Done" && (
           <div className="form-group">
@@ -279,10 +357,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({ mode, activeTask, onClose,
               }
               disabled={formSubmitting}
             >
-              <option value="Pending">Pending</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Done">Done</option>
-              <option value="Missed">Missed</option>
+              {statusOptions[previousStatus ?? activeTask.status].map((status) => (
+                <option key={status} value={status}>
+                  {status}
+                </option>
+              ))}
             </select>
           </div>
         )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   Calendar,
@@ -16,10 +16,13 @@ import {
 import { deleteTask, downloadExport, getTasks, updateTask } from "../api/tasks";
 import type { Task, TaskStatus } from "../api/tasks";
 import TaskModal from "../components/TaskModal";
+import { createDateTimeFormatter } from "../utils/displayTime";
+import type { DisplaySettings } from "../utils/displayTime";
 
 const LIMIT = 10;
 
-export const Tasks: React.FC = () => {
+export const Tasks: React.FC<{ display: DisplaySettings }> = ({ display }) => {
+  const formatDateTime = useMemo(() => createDateTimeFormatter(display), [display]);
   const [listState, setListState] = useState<{
     tasks: Task[];
     totalCount: number;
@@ -128,7 +131,7 @@ export const Tasks: React.FC = () => {
   const handleExport = async (type: "pdf" | "excel") => {
     setListState((prev) => ({ ...prev, exporting: type }));
     try {
-      await downloadExport(type);
+      await downloadExport(type, display);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : "Export failed.";
       setActionError(errorMsg);
@@ -388,11 +391,9 @@ export const Tasks: React.FC = () => {
                       }}
                     >
                       <Calendar size={14} style={{ color: "var(--text-secondary)" }} />
-                      {new Date(task.expected_end_time).toLocaleDateString()}{" "}
-                      {new Date(task.expected_end_time).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                      <time dateTime={task.expected_end_time}>
+                        {formatDateTime(task.expected_end_time)}
+                      </time>
                     </span>
                   </td>
                   <td style={{ fontSize: "0.85rem" }}>
@@ -402,14 +403,15 @@ export const Tasks: React.FC = () => {
                   </td>
                   <td>
                     {task.has_attachment ? (
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        aria-label="Manage attachment"
-                        onClick={() => openEditModal(task)}
+                      <a
+                        className="btn btn-secondary attachment-link"
+                        aria-label="Open attachment in new tab"
+                        href={`/tasks/${task.id}/attachment`}
+                        target="_blank"
+                        rel="noopener noreferrer"
                       >
                         <Paperclip size={16} aria-hidden="true" />
-                      </button>
+                      </a>
                     ) : (
                       "-"
                     )}
@@ -495,6 +497,7 @@ export const Tasks: React.FC = () => {
         <TaskModal
           mode={modalConfig.mode}
           activeTask={modalConfig.activeTask}
+          formatDateTime={formatDateTime}
           onClose={() => setModalConfig((prev) => ({ ...prev, show: false }))}
           onSuccess={() => {
             setModalConfig((prev) => ({ ...prev, show: false }));

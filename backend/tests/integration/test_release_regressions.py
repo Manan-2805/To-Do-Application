@@ -2,6 +2,7 @@ import datetime
 import io
 import uuid
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import load_workbook
@@ -184,6 +185,35 @@ async def test_cross_origin_mutation_is_denied(client):
     assert result.json()["error"]["code"] == "FORBIDDEN_ORIGIN"
 
 
+async def test_native_auth_forms_redirect_and_restore_session(client):
+    browser_auth = "/api/v1/auth/browser"
+    auth = "/api/v1/auth"
+    payload = {"username": "browser_forms", "password": "Password123!"}
+    invalid = await client.post(f"{browser_auth}/signup", data=payload)
+    assert invalid.headers["location"] == "/signup?error=INVALID_SIGNUP"
+    signup_data = {**payload, "confirm_password": payload["password"]}
+    signup = await client.post(f"{browser_auth}/signup", data=signup_data)
+    assert signup.status_code == 303
+    assert signup.headers["location"] == "/dashboard"
+    assert signup.headers["cache-control"] == "no-store"
+    assert "httponly" in signup.headers["set-cookie"].lower()
+    assert (await client.get(f"{auth}/me")).json()["data"]["username"] == payload[
+        "username"
+    ]
+    assert (await client.post(f"{auth}/logout")).status_code == 200
+    duplicate = await client.post(f"{browser_auth}/signup", data=signup_data)
+    assert duplicate.headers["location"] == "/signup?error=CONFLICT"
+    rejected = await client.post(
+        f"{browser_auth}/login", data={**payload, "password": "wrong-password"}
+    )
+    assert rejected.headers["location"] == "/login?error=UNAUTHORIZED"
+    assert "set-cookie" not in rejected.headers
+    login = await client.post(f"{browser_auth}/login", data=payload)
+    assert login.status_code == 303
+    assert login.headers["location"] == "/dashboard"
+    assert (await client.get(f"{auth}/me")).status_code == 200
+
+
 async def test_attachment_http_owner_removal_and_isolation(client, db_session):
     service = AuthService(db_session)
     password = "Password123!"
@@ -209,6 +239,9 @@ async def test_attachment_http_owner_removal_and_isolation(client, db_session):
     await login("route_other")
     assert (await client.get(task_url)).status_code == 404
     assert (await client.get(attachment_url)).status_code == 404
+    assert (
+        await client.get(attachment_url, params={"inline": "true"})
+    ).status_code == 404
     assert (await client.delete(attachment_url)).status_code == 404
 
     await login("route_owner")
@@ -218,7 +251,11 @@ async def test_attachment_http_owner_removal_and_isolation(client, db_session):
     assert attachment.status_code == 200
     assert attachment.content == PNG
     assert attachment.headers["cache-control"] == "private, no-store"
-    assert attachment.headers["content-disposition"].endswith("photo.png")
+    assert attachment.headers["content-disposition"].startswith("attachment;")
+    inline = await client.get(attachment_url, params={"inline": "true"})
+    assert inline.status_code == 200
+    assert inline.content == PNG
+    assert inline.headers["content-disposition"] == "inline; filename*=UTF-8''photo.png"
     assert (await client.delete(attachment_url)).status_code == 204
     assert (await client.delete(attachment_url)).status_code == 204
     assert (await client.get(attachment_url)).status_code == 404
@@ -244,18 +281,34 @@ async def test_exports_and_audit_are_scoped_to_the_signed_in_user(client, db_ses
         )
     ).status_code == 200
 
-    excel = await client.get("/api/v1/tasks/export/excel")
+    options = {
+        "time_zone": "America/New_York",
+        "date_format": "dmy",
+        "time_format": "12h-seconds",
+    }
+    excel = await client.get("/api/v1/tasks/export/excel", params=options)
     assert excel.status_code == 200
     with io.BytesIO(excel.content) as output:
         with_workbook = load_workbook(output)
         assert with_workbook.active.max_row == 2
         cell = with_workbook.active["B2"]
         assert (cell.value, cell.data_type) == ("=1+1", "s")
+        expected = deadline.astimezone(ZoneInfo("America/New_York"))
+        assert with_workbook.active["F2"].value == expected.strftime(
+            "%d/%m/%Y %I:%M:%S %p"
+        )
+        assert with_workbook.active["F2"].alignment.wrap_text is True
+        assert "America/New_York" in with_workbook.active["F1"].value
         with_workbook.close()
 
-    pdf = await client.get("/api/v1/tasks/export/pdf")
+    pdf = await client.get("/api/v1/tasks/export/pdf", params=options)
     assert pdf.status_code == 200
     assert pdf.content.startswith(b"%PDF-")
+    assert (
+        await client.get(
+            "/api/v1/tasks/export/pdf", params={"time_zone": "Unknown/Place"}
+        )
+    ).status_code == 400
     audit = await client.get("/api/v1/audit/")
     assert audit.status_code == 200
     entries = audit.json()["data"]["audits"]

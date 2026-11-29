@@ -51,3 +51,13 @@
 - Replace synchronous SlowAPI calls with bounded async Redis checks, constrain trusted client-address headers, and reserve the in-memory fallback for local mode.
 - Share browser refresh requests, preserve session errors, and use the authenticated request path for downloads.
 - Restore mobile navigation and native keyboard dialog behavior, add keyboard sorting and status feedback, and expose owned attachment viewing and removal.
+
+## Local UI and reporting
+
+- Use warm frosted surfaces and responsive navigation across both color modes.
+- Add password visibility controls and form hints for native autofill. Offer supported browsers a password save after successful sign-in.
+- Reject past selections in the task editor and allow metadata edits that preserve historical deadlines.
+- Open owned task images in a dedicated tab through the existing authenticated attachment route. Keep file replacement and removal in Edit Task.
+- Save display preferences per browser and use them on task and audit timestamps and both export types. Wrap report cells and keep stored deadlines in UTC.
+- Seed a dedicated local development account with 96 tasks in four statuses. A repeat run preserves an existing account.
+- Remove the solid secondary fills from cards and tables. Use native browser POST forms for sign-in and sign-up, with successful sign-up opening the dashboard in a new session.

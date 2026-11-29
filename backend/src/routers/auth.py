@@ -1,9 +1,16 @@
-from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import JSONResponse
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Form, Request, Response
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
-from src.core.exceptions import InvalidTokenException, TokenExpiredException
+from src.core.exceptions import (
+    InvalidTokenException,
+    TodoSphereException,
+    TokenExpiredException,
+)
 from src.core.logging_conf import correlation_id_ctx
 from src.core.rate_limit import client_address, limit_requests
 from src.dependencies.auth import get_current_user
@@ -20,6 +27,8 @@ from src.services.auth import AuthService
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+check_signup_limit = limit_requests("signup", 5)
+check_login_limit = limit_requests("login", 10)
 
 
 def set_session_cookies(response: Response, access: str, refresh: str) -> None:
@@ -56,11 +65,24 @@ def invalid_session(exc: InvalidTokenException | TokenExpiredException) -> Respo
     return response
 
 
+async def authenticate(
+    request: Request, response: Response, payload: UserLoginRequest, db: AsyncSession
+) -> User:
+    access, refresh, user = await AuthService(db).login_user(
+        username=payload.username,
+        password=payload.password,
+        ip_address=client_address(request),
+        user_agent=request.headers.get("user-agent", "unknown"),
+    )
+    set_session_cookies(response, access, refresh)
+    return user
+
+
 @router.post(
     "/signup",
     response_model=APIResponse[UserResponse],
     status_code=201,
-    dependencies=[Depends(limit_requests("signup", 5))],
+    dependencies=[Depends(check_signup_limit)],
 )
 async def signup(
     payload: UserSignUpRequest,
@@ -86,7 +108,7 @@ async def signup(
 @router.post(
     "/login",
     response_model=APIResponse[UserResponse],
-    dependencies=[Depends(limit_requests("login", 10))],
+    dependencies=[Depends(check_login_limit)],
 )
 async def login(
     request: Request,
@@ -95,19 +117,7 @@ async def login(
     db: AsyncSession = Depends(get_db_session),
 ) -> APIResponse[UserResponse]:
     """Authenticate credentials and issue session tokens via HttpOnly cookies."""
-    auth_service = AuthService(db)
-    client_ip = client_address(request)
-    user_agent = request.headers.get("user-agent", "unknown")
-
-    access_token, refresh_token, user = await auth_service.login_user(
-        username=payload.username,
-        password=payload.password,
-        ip_address=client_ip,
-        user_agent=user_agent,
-    )
-
-    set_session_cookies(response, access_token, refresh_token)
-
+    user = await authenticate(request, response, payload, db)
     user_data = UserResponse.model_validate(user)
 
     return APIResponse(
@@ -116,6 +126,62 @@ async def login(
         error=None,
         correlation_id=correlation_id_ctx.get(),
     )
+
+
+def form_redirect(path: str) -> RedirectResponse:
+    return RedirectResponse(
+        path, status_code=303, headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post("/browser/login", include_in_schema=False)
+async def browser_login(
+    request: Request,
+    username: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    db: AsyncSession = Depends(get_db_session),
+) -> RedirectResponse:
+    """Complete a native browser form submission with a document navigation."""
+    try:
+        await check_login_limit(request)
+        payload = UserLoginRequest(username=username.strip(), password=password)
+        response = form_redirect("/dashboard")
+        await authenticate(request, response, payload, db)
+    except ValidationError:
+        return form_redirect("/login?error=INVALID_CREDENTIALS")
+    except TodoSphereException as exc:
+        return form_redirect(f"/login?error={exc.code}")
+    return response
+
+
+@router.post("/browser/signup", include_in_schema=False)
+async def browser_signup(
+    request: Request,
+    username: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    confirm_password: Annotated[str, Form()] = "",
+    db: AsyncSession = Depends(get_db_session),
+) -> RedirectResponse:
+    """Register the account and land on an authenticated page after the form POST."""
+    try:
+        await check_signup_limit(request)
+        payload = UserSignUpRequest(
+            username=username.strip(),
+            password=password,
+            confirm_password=confirm_password,
+        )
+        auth = AuthService(db)
+        user = await auth.register_user(payload.username, payload.password)
+        access, refresh = await auth.start_session(
+            user, client_address(request), request.headers.get("user-agent", "unknown")
+        )
+        response = form_redirect("/dashboard")
+        set_session_cookies(response, access, refresh)
+    except ValidationError:
+        return form_redirect("/signup?error=INVALID_SIGNUP")
+    except TodoSphereException as exc:
+        return form_redirect(f"/signup?error={exc.code}")
+    return response
 
 
 @router.post(

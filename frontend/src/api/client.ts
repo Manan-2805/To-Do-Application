@@ -11,7 +11,7 @@ export interface APIResponse<T> {
   correlation_id: string;
 }
 
-const BASE_URL = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
+export const BASE_URL = (import.meta.env.VITE_API_URL || "/api/v1").replace(/\/$/, "");
 
 class APIClient {
   private refreshInFlight: Promise<"ok" | "expired" | "retry"> | undefined;

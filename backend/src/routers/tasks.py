@@ -3,6 +3,7 @@ import datetime
 import uuid
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -31,7 +32,13 @@ from src.schemas.task import (
 from src.services.attachments import MAX_ATTACHMENT_BYTES, replace_attachment
 from src.services.storage import get_storage_provider
 from src.services.task import TaskService
-from src.utils.export import export_tasks_to_excel, export_tasks_to_pdf
+from src.utils.export import (
+    DateFormat,
+    ExportFormat,
+    TimeFormat,
+    export_tasks_to_excel,
+    export_tasks_to_pdf,
+)
 
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
@@ -129,10 +136,27 @@ async def get_dashboard_stats(
     return res
 
 
+def get_export_format(
+    time_zone: str | None = Query(
+        None, max_length=64, pattern=r"^[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*$"
+    ),
+    date_format: DateFormat | None = None,
+    time_format: TimeFormat | None = None,
+) -> ExportFormat | None:
+    if time_zone is None and date_format is None and time_format is None:
+        return None
+    try:
+        zone = ZoneInfo(time_zone or "UTC")
+    except ZoneInfoNotFoundError as exc:
+        raise BadRequestException("Select a valid time zone for the export.") from exc
+    return ExportFormat(zone, date_format or "iso", time_format or "24h")
+
+
 @router.get("/export/excel", dependencies=[Depends(limit_requests("export_excel", 10))])
 async def export_excel(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
+    display: ExportFormat | None = Depends(get_export_format),
 ) -> StreamingResponse:
     """Generate and stream task list as an Excel file document."""
     task_service = TaskService(db)
@@ -142,7 +166,7 @@ async def export_excel(
         raise BadRequestException("Export exceeds the 10,000 task limit.")
     await db.commit()
 
-    excel_stream = await asyncio.to_thread(export_tasks_to_excel, tasks)
+    excel_stream = await asyncio.to_thread(export_tasks_to_excel, tasks, display)
 
     # Log Audit
     await task_service.audit_service.log_action(
@@ -164,6 +188,7 @@ async def export_excel(
 async def export_pdf(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
+    display: ExportFormat | None = Depends(get_export_format),
 ) -> StreamingResponse:
     """Generate and stream task list as a PDF report."""
     task_service = TaskService(db)
@@ -172,7 +197,7 @@ async def export_pdf(
         raise BadRequestException("Export exceeds the 10,000 task limit.")
     await db.commit()
 
-    pdf_stream = await asyncio.to_thread(export_tasks_to_pdf, tasks)
+    pdf_stream = await asyncio.to_thread(export_tasks_to_pdf, tasks, display)
 
     # Log Audit
     await task_service.audit_service.log_action(
@@ -283,6 +308,7 @@ async def delete_task(
 @router.get("/{task_id}/attachment")
 async def download_attachment(
     task_id: uuid.UUID,
+    inline: bool = False,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ) -> Response:
@@ -298,11 +324,15 @@ async def download_attachment(
         )
     except TimeoutError as exc:
         raise StorageException("Attachment read timed out.") from exc
+    image_types = {"image/png", "image/jpeg", "image/webp"}
+    disposition = (
+        "inline" if inline and attachment.media_type in image_types else "attachment"
+    )
     return Response(
         content,
         media_type=attachment.media_type,
         headers={
-            "Content-Disposition": "attachment; filename*=UTF-8''"
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''"
             + quote(attachment.filename, safe=""),
             "Cache-Control": "private, no-store",
         },

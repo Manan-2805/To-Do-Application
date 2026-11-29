@@ -40,23 +40,52 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await page.goto("/signup");
     await expect(page).toHaveTitle(/TodoSphere/);
 
-    await page.fill("#username", username);
-    await page.fill("#password", password);
-    await page.fill("#confirm_password", password);
+    await page.fill("#signup-username", username);
+    await page.fill("#new-password", password);
+    await expect(page.locator("#new-password")).toHaveAttribute("autocomplete", "new-password");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.locator("#new-password")).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Hide password" }).click();
+    await page.fill("#confirm-password", password);
+    const signupPost = page.waitForResponse((response) =>
+      response.url().endsWith("/api/v1/auth/browser/signup")
+    );
     await page.click('button[type="submit"]');
+    const signupResponse = await signupPost;
+    expect(signupResponse.status()).toBe(303);
+    expect(signupResponse.request().isNavigationRequest()).toBe(true);
+    await page.waitForURL("**/dashboard");
 
-    // Wait for redirect to login page
+    await page.getByRole("button", { name: "Logout" }).click();
     await page.waitForURL("**/login");
 
     // 2. Log In
     await page.fill("#username", username);
-    await page.fill("#password", password);
+    await page.fill("#current-password", password);
+    await expect(page.locator("#current-password")).toHaveAttribute(
+      "autocomplete",
+      "current-password"
+    );
+    const loginPost = page.waitForResponse((response) =>
+      response.url().endsWith("/api/v1/auth/browser/login")
+    );
     await page.click('button[type="submit"]');
+    const loginResponse = await loginPost;
+    expect(loginResponse.status()).toBe(303);
+    expect(loginResponse.request().isNavigationRequest()).toBe(true);
 
     // Wait for redirect to dashboard
     await page.waitForURL("**/dashboard");
     await expect(page.locator("h2")).toContainText("Dashboard Metrics");
     await expect(page.locator(".stats-value").first()).toContainText("0"); // Total Tasks
+    await page.getByRole("link", { name: "Settings" }).click();
+    await page.getByLabel("Time zone").selectOption("America/New_York");
+    await page.getByLabel("Date format").selectOption("long");
+    await page.getByLabel("Time format").selectOption("12h-seconds");
+    await page.reload();
+    await expect(page.getByLabel("Time zone")).toHaveValue("America/New_York");
+    await expect(page.getByLabel("Date format")).toHaveValue("long");
+    await expect(page.getByLabel("Time format")).toHaveValue("12h-seconds");
 
     // 3. Create 3 Tasks
     // Navigate to tasks page
@@ -73,6 +102,12 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await expect(page.locator("h3")).toContainText("Create New Task");
     await page.fill("#taskName", taskName1);
     await page.fill("#description", "First test task");
+    await page.fill("#expectedEndTime", "2000-01-01T08:00");
+    expect(
+      await page
+        .locator("#expectedEndTime")
+        .evaluate((input: HTMLInputElement) => input.validity.rangeUnderflow)
+    ).toBe(true);
     await page.fill("#expectedEndTime", dateString);
     await page.locator("#attachment").setInputFiles({
       name: "test.png",
@@ -86,7 +121,20 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await page.waitForSelector(`text=${taskName1}`);
 
     const attachmentTask = page.getByRole("row").filter({ hasText: taskName1 });
-    await attachmentTask.getByRole("button", { name: "Manage attachment" }).click();
+    const opened = page.waitForEvent("popup");
+    await attachmentTask.getByRole("link", { name: "Open attachment in new tab" }).click();
+    const attachment = await opened;
+    await attachment.waitForURL(/\/api\/v1\/tasks\/[^/]+\/attachment\?inline=true/);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await attachment.close();
+    await attachmentTask.getByRole("button", { name: "Edit Task" }).click();
+    await page.fill("#expectedEndTime", "2000-01-01T08:00");
+    expect(
+      await page
+        .locator("#expectedEndTime")
+        .evaluate((input: HTMLInputElement) => input.validity.rangeUnderflow)
+    ).toBe(true);
+    await page.fill("#expectedEndTime", dateString);
     await page.getByRole("button", { name: "View image" }).click();
     await expect(page.getByRole("img", { name: "Task attachment" })).toBeVisible();
     const download = page.waitForEvent("download");
@@ -96,7 +144,9 @@ test.describe("TodoSphere End-to-End Flow", () => {
     await page.getByRole("button", { name: "Remove image" }).click();
     await expect(page.getByRole("button", { name: "View image" })).toHaveCount(0);
     await page.keyboard.press("Escape");
-    await expect(attachmentTask.getByRole("button", { name: "Manage attachment" })).toHaveCount(0);
+    await expect(
+      attachmentTask.getByRole("link", { name: "Open attachment in new tab" })
+    ).toHaveCount(0);
 
     // Create Task B
     await page.click("button:has-text('New Task')");
