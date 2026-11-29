@@ -1,5 +1,8 @@
 # TodoSphere Git and CI/CD reference
 
+This is the branch and workflow snapshot taken before the final pipeline changes. See the [current CI/CD guide](../CI_CD.md) for the replacement architecture.
+
+
 GitHub snapshot taken 2026-11-29 for `Manan-2805/To-Do-Application`. The repository is public and defaults to `development`. GitHub showed 20 remote branches, 39 pull requests, and zero registered self-hosted runners. The open PRs target `development`. [Repository branches](https://github.com/Manan-2805/To-Do-Application/branches) · [Pull requests](https://github.com/Manan-2805/To-Do-Application/pulls) · [Actions](https://github.com/Manan-2805/To-Do-Application/actions)
 
 The local branches are `audit/todosphere-final` and `development`. The published audit commit `f933ba0` was 14 commits ahead of `development` and 57 ahead of `main` in this snapshot. The UI follow-up was developed locally on `audit/todosphere-final`.

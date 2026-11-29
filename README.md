@@ -30,6 +30,6 @@ make test
 
 The backend integration harness creates disposable PostgreSQL and Redis instances, applies Alembic, and enforces 90% coverage. The tests verify a unique database identity before resetting tables. Component tests run through Vitest.
 
-See [CI and KinD instructions](CI_CD.md) for release image verification, LocalStack smoke, load testing and manual promotion. See the [audit](docs/PROJECT_AUDIT.md) and [implementation report](docs/FINAL_IMPLEMENTATION_REPORT.md) for measured results and open limitations.
+Start changes with a GitHub issue and branch manually from development. See the [CI and release guide](CI_CD.md) for pre-commit setup, hosted checks, digest promotion and the main gate. The [runner guide](docs/RELEASE_LAB.md) covers the isolated KinD stage and its organization runner requirement. See the [audit](docs/PROJECT_AUDIT.md) and [implementation report](docs/FINAL_IMPLEMENTATION_REPORT.md) for measured results and open limitations.
 
 LocalStack is the verified S3-compatible target when its smoke tests pass. A real AWS account and public HTTPS deployment require separate verification. Blue-green, availability and capacity claims are limited to recorded rehearsals.

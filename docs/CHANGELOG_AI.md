@@ -61,3 +61,10 @@
 - Save display preferences per browser and use them on task and audit timestamps and both export types. Wrap report cells and keep stored deadlines in UTC.
 - Seed a dedicated local development account with 96 tasks in four statuses. A repeat run preserves an existing account.
 - Remove the solid secondary fills from cards and tables. Use native browser POST forms for sign-in and sign-up, with successful sign-up opening the dashboard in a new session.
+
+## Final CI/CD workflow
+
+- Consolidated PR quality and PostgreSQL/Redis tests into the hosted PR workflow. The trusted release workflow reuses these checks on the final merge SHA and scans both images before publishing their digests.
+- Added a workflow-restricted KinD test stage and a hosted signature of successful lab evidence. The main PR gate checks the protected development tip, workflow attempts, signatures and exact image pair.
+- Extended the rollout journal to cover post-switch browser, load and readiness failures and stale candidates. Added startup probes, pre-migration PostgreSQL restore testing, and read-only obsolete-candidate reporting.
+- Added a staged secret scan, issue template, and setup and troubleshooting guidance. Application code and dependency manifests are unchanged.
