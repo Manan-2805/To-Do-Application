@@ -3,7 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/release-evidence.sh"
 
-repo=${1:-Manan-2805/To-Do-Application}
+repo=${1:?Supply the GitHub repository as OWNER/REPO}
 context=${2:?Supply the dedicated kind test context to protect active and rollback digests}
 [[ "$context" =~ ^kind-todosphere-ci(-[a-z0-9-]+)?$ ]]
 k=(kubectl --context "$context" -n todosphere)

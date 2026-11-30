@@ -40,11 +40,6 @@ async def hash_password_async(password: str) -> str:
     return await asyncio.to_thread(get_password_hasher().hash, password)
 
 
-def verify_password(password: str, hashed_password: str) -> bool:
-    """Verify password against its Argon2id hash."""
-    return get_password_hasher().verify(password, hashed_password)
-
-
 async def verify_password_async(password: str, hashed_password: str) -> bool:
     """Verify password asynchronously against its Argon2id hash using a worker thread."""
     return await asyncio.to_thread(
