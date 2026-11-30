@@ -38,11 +38,6 @@ class EntityNotFoundException(TodoSphereException):
         super().__init__(message=message, code="NOT_FOUND", status_code=404)
 
 
-class ForbiddenActionException(TodoSphereException):
-    def __init__(self, message: str = "Action forbidden for current user"):
-        super().__init__(message=message, code="FORBIDDEN", status_code=403)
-
-
 class DuplicateEntityException(TodoSphereException):
     def __init__(self, message: str = "Resource already exists"):
         super().__init__(message=message, code="CONFLICT", status_code=409)

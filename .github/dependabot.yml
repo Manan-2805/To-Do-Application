@@ -4,14 +4,8 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     groups:
-      backend-runtime:
-        dependency-type: production
-        update-types: [minor, patch]
-      backend-tooling:
-        dependency-type: development
-        update-types: [minor, patch]
       backend-security:
         applies-to: security-updates
         patterns: ["*"]
@@ -20,14 +14,8 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 0
     groups:
-      frontend-runtime:
-        dependency-type: production
-        update-types: [minor, patch]
-      frontend-tooling:
-        dependency-type: development
-        update-types: [minor, patch]
       frontend-security:
         applies-to: security-updates
         patterns: ["*"]
@@ -36,8 +24,4 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 3
-    groups:
-      hosted-workflow-actions:
-        update-types: [minor, patch]
-        patterns: ["*"]
+    open-pull-requests-limit: 0

@@ -36,7 +36,8 @@ simulate() (
       'get deployment') [[ "$3" == *backend* ]] && echo "$backend" || echo "$frontend" ;;
       'get job') [[ "$*" != *jsonpath* ]] || printf '%s\n' "$backend" ;;
       'wait --for=condition=complete') ;;
-      'set image'|'set env') echo "{}" ;;
+      'set image') echo "{}" ;;
+      'set env') cat >/dev/null; echo "{}" ;;
       'apply -f') cat >/dev/null ;;
       'rollout status')
         [[ "$mode" != bad-standby ]] ;;
@@ -72,23 +73,24 @@ simulate() (
 )
 
 run() {
-  local mode=$1 expected=$2 result
+  local mode=$1 expected=$2 result expected_route=todosphere-frontend-blue expected_phase=rolled-back
   echo todosphere-frontend-blue > "$fixture/route"
   printf '' > "$fixture/journal"
   set +e
   (set -e; simulate "$mode") > "$fixture/output" 2>&1
   result=$?
   set -e
-  if [[ "$result" != "$expected" ]]; then
+  if [[ "$expected" == 0 ]]; then
+    expected_route=todosphere-frontend-green
+    expected_phase=active
+  elif [[ "$mode" == bad-standby ]]; then
+    expected_phase=
+  fi
+  if [[ "$result" != "$expected" || $(cat "$fixture/route") != "$expected_route" ||
+        $(cat "$fixture/journal") != "$expected_phase" ]]; then
+    printf 'Unexpected status, route or journal for %s\n' "$mode" >&2
     cat "$fixture/output" >&2
     exit 1
-  fi
-  if [[ "$expected" == 0 ]]; then
-    [[ $(cat "$fixture/route") == todosphere-frontend-green && $(cat "$fixture/journal") == active ]]
-  elif [[ "$mode" == bad-standby ]]; then
-    [[ $(cat "$fixture/route") == todosphere-frontend-blue && ! -s "$fixture/journal" ]]
-  else
-    [[ $(cat "$fixture/route") == todosphere-frontend-blue && $(cat "$fixture/journal") == rolled-back ]]
   fi
 }
 

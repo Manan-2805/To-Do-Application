@@ -146,8 +146,8 @@ test-stress:  ## Run Locust stress tests (customizable: make test-stress users=1
 		--html tests/performance/locust-report.html \
 		--host http://localhost:8000
 
-TRIVY_BACKEND_IMAGE ?= to-do-application-backend:latest
-TRIVY_FRONTEND_IMAGE ?= to-do-application-frontend:latest
+TRIVY_BACKEND_IMAGE ?= todosphere-backend:latest
+TRIVY_FRONTEND_IMAGE ?= todosphere-frontend:latest
 
 .PHONY: trivy-scan
 trivy-scan:  ## Scan both production images and fail on high or critical vulnerabilities
