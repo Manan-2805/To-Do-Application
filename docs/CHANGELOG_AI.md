@@ -71,3 +71,12 @@
 
 - Switched the release lab to GitHub-hosted KinD with the owner's approval. The lab provisions a new cluster with synthetic credentials, scoped registry access and the locked test tools. No self-hosted workflow can run on the development laptop.
 - Corrected the lab's Node setup action pin to match the passing PR workflow after the first hosted candidate published both images and the lab failed during action resolution.
+
+## Repository cleanup
+
+- Removed the retired CI seed, unused starter visuals and unused Lighthouse CI configuration. The development seed and the CLI Lighthouse smoke remain available.
+- Removed the unreferenced synchronous password verifier and unused application exception. Sign-in still uses the asynchronous verifier.
+- Removed the temporary audit branch trigger. The hosted PR gate and exact-candidate checks continue to run on their active entry points.
+- Configured Dependabot for security updates and made release tooling independent of the old repository slug. Updated the local scan defaults to match the TodoSphere Compose project.
+- Fixed an intermittent rollout fixture failure by having its fake kubectl consumer read stdin as the real command does. Added diagnostics when a simulated route or journal differs from expectations.
+- Replaced the temporary audit and planning artifacts with setup, architecture, and operations guides for the project and both applications.
