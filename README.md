@@ -1,35 +1,72 @@
 # TodoSphere
 
-TodoSphere is a portfolio task manager with a React frontend, FastAPI API, PostgreSQL, Redis and an attachment provider for local files or S3-compatible storage. Docker Compose supports local development. KinD demonstrates Kubernetes migrations, blue-green routing and HPA. Prometheus exposes basic service metrics.
+TodoSphere is a full-stack task manager built with React, FastAPI, and PostgreSQL. It combines everyday task tracking with a reproducible release pipeline you can follow from a GitHub issue to a verified container image.
 
-## Run locally
+## What you can do
 
-Install Docker with Compose and Python 3.12 or later. From a fresh checkout:
+- Create, search, and organize tasks with due dates, time tracking, and late-completion history.
+- Review activity and dashboard statistics, customize time display, and export Excel or PDF reports.
+- Add private image attachments and manage them from the task. Demo storage can use the local filesystem or LocalStack.
+- Sign in with rotating, per-session refresh tokens and sign out of the current session.
+
+## Quick start
+
+Use Python 3.12, GNU Make, and Docker with the Compose plugin. From the repository root on a host that can run the full Compose stack:
 
 ```sh
 python3 scripts/init-local-env.py
-docker compose up --build --wait
+make up-build
+docker compose ps
 ```
 
-Open http://127.0.0.1:8080. Sign up, create a task, start or complete it, attach an image, and check Dashboard and Audits. The setup script creates a private ignored configuration and refuses to overwrite an existing one. Existing volumes may require their original PostgreSQL password. The default stack listens on loopback.
+Open [TodoSphere](http://127.0.0.1:8080) and sign up. The first command writes a private, ignored `.env` and refuses to overwrite one. Keep an existing configuration with its matching database volume.
 
-Work starts when a task first enters In Progress. A direct completion records identical start and finish times. Repeating completion preserves the first timestamps and duration. Missed work can finish late or reopen with a new future deadline. Reports preserve the original deadline for on-time comparisons. Times are stored in UTC and displayed in the browser's timezone.
+| Task | Command |
+| --- | --- |
+| List available commands | `make help` |
+| View application logs | `make logs` |
+| Add sample data to the development database | `make seed` |
+| Open the API documentation | [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) |
+| Check application readiness | [http://127.0.0.1:8000/health/ready](http://127.0.0.1:8000/health/ready) |
+| Stop the development services and keep their data | `docker compose stop` |
 
-Attachments are limited to 5 MiB and support PNG, JPEG and WebP. The task owner can view, download, replace or remove files. Refresh tokens are scoped to individual device sessions. Logout revokes that refresh family, and already issued access tokens can remain valid until their short expiry.
+Compose uses several containers. Use hosted CI or a separate test host for the full stack if your workstation has a one-container limit.
 
-## Verify
+## Verify a change
 
-Use a supported Node 24 release and uv. Install from the locked manifests and run:
+Use uv and Node 24 with npm. Install the locked environments and run the checks from the root:
 
 ```sh
 (cd backend && uv sync --locked --python 3.12)
-(cd frontend && npm ci && npx --no-install playwright install chromium)
+(cd frontend && npm ci)
 make check
-make test
+(cd frontend && npm run test:unit)
+uv run --locked --project backend pre-commit install
 ```
 
-The backend integration harness creates disposable PostgreSQL and Redis instances, applies Alembic, and enforces 90% coverage. The tests verify a unique database identity before resetting tables. Component tests run through Vitest.
+The hosted PR workflow runs the full backend suite against disposable PostgreSQL and Redis instances and enforces **90% backend coverage**. The same suite is available through `make test` on a host permitted to run those containers. See the service guides for individual commands. [Backend guide](backend/README.md) · [Frontend guide](frontend/README.md)
 
-Start changes with a GitHub issue and branch manually from development. See the [CI and release guide](CI_CD.md) for pre-commit setup, hosted checks, digest promotion and the main gate. The [runner guide](docs/RELEASE_LAB.md) covers the disposable GitHub-hosted KinD stage. See the [audit](docs/PROJECT_AUDIT.md) and [implementation report](docs/FINAL_IMPLEMENTATION_REPORT.md) for measured results and open limitations.
+## Architecture
 
-LocalStack is the verified S3-compatible target when its smoke tests pass. A real AWS account and public HTTPS deployment require separate verification. Blue-green, availability and capacity claims are limited to recorded rehearsals.
+```mermaid
+flowchart LR
+    Browser --> Web[React and same-origin proxy]
+    Web --> API[FastAPI]
+    API --> PG[(PostgreSQL)]
+    API --> Redis[(Redis)]
+    API --> Storage[Filesystem or LocalStack]
+    API --> Metrics[Prometheus metrics]
+```
+
+PostgreSQL owns tasks, audit records, sessions, and attachment metadata. Redis supports caching and rate limiting. The frontend shares one in-flight session refresh, and the API checks ownership before serving tasks or files.
+
+A PR to `development` runs hosted quality and integration checks. Merging builds and scans the final images, publishes them to GHCR, and qualifies that exact pair in disposable KinD. The `main` PR verifies signed build and lab evidence. The lab exercises migrations, browser flows, database restore, load, and HPA. The deployment scripts also support blue-green routing and rollback. [CI and release guide](CI_CD.md) · [KinD lab guide](docs/RELEASE_LAB.md)
+
+## Demo walkthrough
+
+1. Sign up and create a task with a future deadline. Start it to record the beginning of work.
+2. Attach an image, open it from the task list, and complete the task. Inspect the audit entry.
+3. Change the timezone and display format, then export a report.
+4. In GitHub Actions, compare the source SHA and image digests in the candidate and KinD evidence for a release.
+
+The documented deployment target is a local demo or a disposable hosted lab. LocalStack exercises the S3 interface. A real AWS deployment, public HTTPS, and production capacity require separate verification.
